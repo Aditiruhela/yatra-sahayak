@@ -1,0 +1,81 @@
+# ==============================================================================
+# Yatra Sahayak — Docker Compose Production Stack
+#
+# WHY:
+# Orchestrates all three services (MongoDB, Express API, React Client/Nginx)
+# in an isolated network with deterministic startup order and healthchecks.
+# ==============================================================================
+
+version: '3.8'
+
+services:
+  # ── 1. Database: MongoDB 7 ──────────────────────────────────────────────────
+  mongo:
+    image: mongo:7
+    container_name: yatra_mongo
+    restart: unless-stopped
+    ports:
+      - "27017:27017"
+    environment:
+      MONGO_INITDB_DATABASE: yatra_sahayak
+    volumes:
+      - mongo_data:/data/db
+    healthcheck:
+      test: ["CMD", "mongosh", "--eval", "db.adminCommand('ping')"]
+      interval: 10s
+      timeout: 5s
+      retries: 5
+      start_period: 10s
+    networks:
+      - yatra_network
+
+  # ── 2. Backend: Express API Server ──────────────────────────────────────────
+  server:
+    build:
+      context: ./mern/server
+      dockerfile: Dockerfile
+    container_name: yatra_server
+    restart: unless-stopped
+    ports:
+      - "8000:8000"
+    environment:
+      - NODE_ENV=production
+      - PORT=8000
+      - CLIENT_ORIGIN=http://localhost
+      - MONGODB_URI=mongodb://mongo:27017/yatra_sahayak
+      # Secrets must be provided via .env file or deployment secret manager (never hardcoded defaults)
+      - JWT_ACCESS_SECRET=${JWT_ACCESS_SECRET:?JWT_ACCESS_SECRET must be set in environment or .env}
+      - JWT_REFRESH_SECRET=${JWT_REFRESH_SECRET:?JWT_REFRESH_SECRET must be set in environment or .env}
+      - QR_HMAC_SECRET=${QR_HMAC_SECRET:?QR_HMAC_SECRET must be set in environment or .env}
+      - GROQ_API_KEY=${GROQ_API_KEY:-}
+      - GROQ_MODEL=${GROQ_MODEL:-openai/gpt-oss-20b}
+      - GROQ_SAFETY_MODEL=${GROQ_SAFETY_MODEL:-openai/gpt-oss-safeguard-20b}
+      - OPENWEATHER_API_KEY=${OPENWEATHER_API_KEY:-}
+      - FESTIVAL_API_KEY=${FESTIVAL_API_KEY:-}
+    depends_on:
+      mongo:
+        condition: service_healthy
+    networks:
+      - yatra_network
+
+  # ── 3. Frontend: React Vite SPA via Nginx Reverse Proxy ─────────────────────
+  client:
+    build:
+      context: ./mern/client
+      dockerfile: Dockerfile
+    container_name: yatra_client
+    restart: unless-stopped
+    ports:
+      - "80:80"
+    depends_on:
+      - server
+    networks:
+      - yatra_network
+
+volumes:
+  mongo_data:
+    driver: local
+
+networks:
+  yatra_network:
+    driver: bridge

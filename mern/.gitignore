@@ -1,0 +1,26 @@
+# Dependencies
+node_modules/
+
+# Environment & Secrets
+.env
+.env.*
+!.env.example
+*.env.local
+serviceAccountKey.json
+*service-account*.json
+*-firebase-adminsdk-*.json
+*.pem
+*.key
+
+# Python cache
+__pycache__/
+*.pyc
+
+# Local DB, build outputs, and logs
+.mongo_data/
+dist/
+*.log
+
+# IDE and OS
+.DS_Store
+Thumbs.db

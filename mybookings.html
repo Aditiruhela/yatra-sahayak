@@ -1,0 +1,40 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <script src="business-time.js"></script>
+  <meta charset="UTF-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1.0">
+
+  <title>My Bookings - Yatra Sahayak</title>
+
+  <link rel="stylesheet" href="style.css">
+
+  <!-- Firebase -->
+  <script src="https://www.gstatic.com/firebasejs/10.7.0/firebase-app-compat.js"></script>
+  <script src="https://www.gstatic.com/firebasejs/10.7.0/firebase-firestore-compat.js"></script>
+</head>
+
+<body>
+
+  <h1>My Bookings</h1>
+
+  <div class="booking-search">
+    <input
+      type="tel"
+      id="phoneInput"
+      placeholder="Enter your phone number"
+    >
+
+    <button id="fetchBtn">
+      Fetch Bookings
+    </button>
+  </div>
+
+  <div id="bookingsList"></div>
+
+  <script src="mybookings.js"></script>
+
+  <script src="nav.js"></script>
+
+</body>
+</html>

@@ -1,0 +1,11 @@
+fastapi
+uvicorn[standard]
+firebase-admin
+python-dotenv
+langchain
+langchain-groq
+groq
+numpy
+requests
+
+tzdata

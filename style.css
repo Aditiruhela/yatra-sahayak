@@ -1,0 +1,604 @@
+/* ===========================================================
+   Yatra Sahayak — design tokens
+   One shared stylesheet for every page (booking, tracking,
+   check-in, admin insights). Sections below are ordered:
+   tokens → base → layout → nav → forms → slot cards →
+   bookings/badges → calendar → QR modal → admin dashboard →
+   responsive.
+   =========================================================== */
+:root {
+  --bg: #faf6ef;
+  --surface: #ffffff;
+  --ink: #241c15;
+  --ink-soft: #6b5f52;
+  --indigo: #1e3350;
+  --indigo-soft: #2c4a72;
+  --marigold: #c9711f;
+  --marigold-soft: #e8d9c4;
+  --green: #3f7d53;
+  --green-bg: #e6f2e9;
+  --amber: #b8862d;
+  --amber-bg: #fbf1de;
+  --red: #b23a2e;
+  --red-bg: #f8e6e3;
+  --border: #e3d9c8;
+  --radius: 8px;
+  --shadow: 0 1px 2px rgba(36, 28, 21, 0.06), 0 8px 24px -16px rgba(36, 28, 21, 0.2);
+  --font-display: 'Fraunces', Georgia, serif;
+  --font-body: 'Inter', -apple-system, BlinkMacSystemFont, 'Segoe UI', sans-serif;
+}
+
+/* ===========================================================
+   Base
+   =========================================================== */
+* { box-sizing: border-box; }
+
+html { scroll-behavior: smooth; }
+
+body {
+  margin: 0;
+  padding: 0;
+  font-family: var(--font-body);
+  background: var(--bg);
+  color: var(--ink);
+  line-height: 1.5;
+  -webkit-font-smoothing: antialiased;
+}
+
+h1 {
+  font-family: var(--font-display);
+  font-weight: 600;
+  font-size: 2rem;
+  color: var(--indigo);
+  margin: 0 0 6px;
+}
+
+h2 {
+  font-family: var(--font-display);
+  font-weight: 600;
+  font-size: 1.3rem;
+  color: var(--indigo);
+  margin: 24px 0 12px;
+}
+
+a { color: var(--indigo-soft); }
+
+:focus-visible {
+  outline: 2px solid var(--indigo-soft);
+  outline-offset: 2px;
+}
+
+@media (prefers-reduced-motion: reduce) {
+  html { scroll-behavior: auto; }
+  * { transition: none !important; }
+}
+
+/* ===========================================================
+   Page shell
+   =========================================================== */
+.page {
+  max-width: 560px;
+  margin: 0 auto;
+  padding: 32px 20px 64px;
+}
+
+.page-intro {
+  color: var(--ink-soft);
+  font-size: 0.95rem;
+  margin: 0 0 28px;
+}
+
+/* ===========================================================
+   Nav
+   =========================================================== */
+.site-header {
+  background: var(--indigo);
+  color: #fdf9f2;
+}
+
+.site-header-inner {
+  max-width: 720px;
+  margin: 0 auto;
+  padding: 14px 20px;
+  display: flex;
+  align-items: center;
+  gap: 24px;
+  position: relative;
+}
+
+.brand {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  color: #fdf9f2;
+  text-decoration: none;
+  font-family: var(--font-display);
+  font-size: 1.15rem;
+  font-weight: 600;
+  margin-right: auto;
+}
+
+.brand-mark { width: 20px; height: 20px; color: var(--marigold); flex-shrink: 0; }
+
+.site-nav { display: flex; gap: 4px; }
+
+.site-nav a {
+  color: #cfd9e6;
+  text-decoration: none;
+  font-size: 0.9rem;
+  padding: 7px 12px;
+  border-radius: 6px;
+  transition: background 0.15s, color 0.15s;
+  white-space: nowrap;
+}
+
+.site-nav a:hover { background: rgba(255, 255, 255, 0.08); color: #fdf9f2; }
+
+.site-nav a.active { background: var(--marigold); color: #fff; }
+
+.nav-toggle {
+  display: none;
+  background: none;
+  border: none;
+  color: #fdf9f2;
+  cursor: pointer;
+  padding: 4px;
+}
+
+@media (max-width: 640px) {
+  .site-nav {
+    display: none;
+    position: absolute;
+    top: 56px;
+    left: 0;
+    right: 0;
+    background: var(--indigo);
+    flex-direction: column;
+    padding: 8px 20px 16px;
+    gap: 2px;
+  }
+  .site-nav.open { display: flex; }
+  .nav-toggle { display: block; }
+}
+
+/* ===========================================================
+   Forms & buttons
+   =========================================================== */
+label {
+  display: block;
+  margin-bottom: 14px;
+  font-size: 0.85rem;
+  color: var(--ink-soft);
+  font-weight: 500;
+}
+
+input {
+  display: block;
+  width: 100%;
+  padding: 10px 12px;
+  margin-top: 5px;
+  border: 1px solid var(--border);
+  border-radius: var(--radius);
+  background: var(--surface);
+  font-family: var(--font-body);
+  font-size: 0.95rem;
+  color: var(--ink);
+}
+
+input:focus {
+  outline: 2px solid var(--indigo-soft);
+  outline-offset: 1px;
+}
+
+button,
+#fetchBtn {
+  background: var(--marigold);
+  color: #fff;
+  border: none;
+  padding: 11px 18px;
+  border-radius: var(--radius);
+  cursor: pointer;
+  font-size: 0.95rem;
+  font-weight: 600;
+  font-family: var(--font-body);
+  transition: background 0.15s ease;
+}
+
+button:hover,
+#fetchBtn:hover { background: #b3631a; }
+button:active,
+#fetchBtn:active { background: #96541a; }
+button:disabled { opacity: 0.55; cursor: not-allowed; }
+
+#result {
+  margin-top: 20px;
+  padding: 14px 16px;
+  background: var(--surface);
+  border: 1px solid var(--border);
+  border-radius: var(--radius);
+}
+
+#result h2 { color: var(--green); margin: 0 0 6px; padding: 0; font-size: 1.3rem; }
+
+.error {
+  color: var(--red);
+  background: var(--red-bg);
+  padding: 10px 14px;
+  border-radius: var(--radius);
+  font-size: 0.9rem;
+  margin: 0;
+}
+
+/* Phone / lookup search bar */
+.booking-search {
+  display: flex;
+  gap: 10px;
+  padding: 0 24px 16px;
+  flex-wrap: wrap;
+}
+
+#phoneInput {
+  flex: 1;
+  max-width: 400px;
+  padding: 12px 14px;
+  margin-top: 0;
+  border: 1px solid var(--border);
+  border-radius: var(--radius);
+  font-size: 1rem;
+  background: var(--surface);
+}
+
+/* ===========================================================
+   Slot cards (Book Darshan)
+   =========================================================== */
+#slotCards {
+  display: grid;
+  grid-template-columns: repeat(auto-fill, minmax(110px, 1fr));
+  gap: 10px;
+  margin-bottom: 16px;
+}
+
+.slotCard {
+  border: 1.5px solid var(--border);
+  border-radius: var(--radius);
+  padding: 10px;
+  text-align: center;
+  cursor: pointer;
+  background: var(--surface);
+  transition: transform 0.1s;
+}
+
+.slotCard:hover { transform: translateY(-1px); }
+.slotCard.green { border-color: var(--green); background: var(--green-bg); }
+.slotCard.orange { border-color: var(--amber); background: var(--amber-bg); }
+.slotCard.full { border-color: var(--red); background: var(--red-bg); opacity: 0.65; cursor: not-allowed; }
+.slotCard.full:hover { transform: none; }
+.slotCard.selected { outline: 2.5px solid var(--marigold); outline-offset: 1px; }
+
+.slotLabel { font-weight: 600; font-size: 0.8rem; margin: 0; }
+.slotStatus { font-size: 0.75rem; margin: 4px 0 0; color: var(--ink-soft); }
+
+/* ===========================================================
+   Bookings list (My Bookings / phone lookup)
+   .bookingCard here is the flex-row card with status border
+   and optional QR / cancel actions.
+   =========================================================== */
+#bookingsList { padding: 0 24px 24px; }
+#status p,
+#bookingsList > p { color: var(--ink-soft); font-size: 0.9rem; }
+
+.bookingCard {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 16px;
+  background: var(--surface);
+  border: 1px solid var(--border);
+  border-left: 4px solid var(--border);
+  border-radius: var(--radius);
+  padding: 14px 18px;
+  margin: 8px 0;
+}
+
+.bookingCard.confirmed { border-left-color: var(--green); }
+.bookingCard.cancelled { border-left-color: #999; opacity: 0.7; }
+.bookingCard.expired { border-left-color: var(--amber); opacity: 0.7; }
+
+.bookingCard h3 { display: none; } /* card reads clearly without a repeated title */
+
+.bookingCard p { margin: 0; min-width: 140px; }
+
+.bookingCard .qrBtn,
+.bookingCard .cancelBtn {
+  margin-left: auto;
+  border: none;
+  padding: 10px 16px;
+  border-radius: 6px;
+  font-weight: 600;
+  cursor: pointer;
+}
+
+.qrBtn { background: var(--marigold); color: #fff; }
+.qrBtn:hover { background: #b3631a; }
+
+.cancelBtn {
+  background: #fff;
+  color: var(--red);
+  border: 1px solid var(--red) !important;
+}
+.cancelBtn:hover { background: var(--red-bg); }
+
+/* Status badges — booking state (confirmed / cancelled / expired)
+   and, separately, crowd level (green / yellow / red) used by
+   the admin insights dashboard. */
+.badge {
+  display: inline-block;
+  padding: 4px 10px;
+  border-radius: 999px;
+  font-size: 0.78rem;
+  font-weight: 700;
+  letter-spacing: 0.02em;
+  background: #eee;
+  color: #555;
+}
+
+.badge.confirmed { background: var(--green-bg); color: var(--green); }
+.badge.cancelled { background: #eee; color: #666; text-decoration: line-through; }
+.badge.expired { background: var(--amber-bg); color: var(--amber); }
+
+.badge.green { background: var(--green-bg); color: var(--green); }
+.badge.yellow { background: var(--amber-bg); color: var(--amber); }
+.badge.red { background: var(--red-bg); color: var(--red); }
+
+@media (max-width: 600px) {
+  .bookingCard { flex-direction: column; align-items: flex-start; }
+  .bookingCard .qrBtn,
+  .bookingCard .cancelBtn { margin-left: 0; }
+}
+
+/* ===========================================================
+   Calendar
+   =========================================================== */
+#calendarNav {
+  display: flex;
+  align-items: center;
+  gap: 12px;
+  margin-bottom: 8px;
+  font-family: var(--font-display);
+  font-size: 1rem;
+}
+
+#calendarNav button {
+  background: var(--surface);
+  color: var(--indigo);
+  border: 1px solid var(--border);
+  padding: 4px 10px;
+}
+
+#calendarGrid {
+  display: grid;
+  grid-template-columns: repeat(7, 1fr);
+  gap: 5px;
+  margin-bottom: 20px;
+}
+
+.calendarDay {
+  padding: 10px 0;
+  text-align: center;
+  border: 1px solid var(--border);
+  border-radius: 6px;
+  cursor: pointer;
+  background: var(--surface);
+  font-size: 0.85rem;
+}
+
+.calendarDay.selected { border-color: var(--indigo); border-width: 2px; background: #dde6f0; }
+.calendarDay.green { background: var(--green-bg); }
+.calendarDay.yellow { background: var(--amber-bg); }
+.calendarDay.red { background: var(--red-bg); }
+
+.busynessDot {
+  display: inline-block;
+  width: 9px;
+  height: 9px;
+  border-radius: 50%;
+  margin-right: 5px;
+}
+.busynessDot.green { background: var(--green); }
+.busynessDot.yellow { background: var(--amber); }
+.busynessDot.red { background: var(--red); }
+
+/* ===========================================================
+   QR check-in
+   =========================================================== */
+#qr-reader {
+  width: 100%;
+  max-width: 320px;
+  margin: 0 auto 20px;
+  border-radius: var(--radius);
+  overflow: hidden;
+}
+
+#qrModal {
+  position: fixed;
+  inset: 0;
+  background: rgba(0, 0, 0, 0.5);
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  z-index: 1000;
+}
+
+.qrBox {
+  background: var(--surface);
+  border-radius: 10px;
+  padding: 28px 32px;
+  max-width: 320px;
+  width: 90%;
+  text-align: center;
+  box-shadow: var(--shadow);
+}
+
+.qrBox h2 { padding: 0; margin: 0 0 16px; }
+
+#qrCode { display: flex; justify-content: center; margin-bottom: 16px; }
+
+.qrBox p { margin: 6px 0; text-align: left; font-size: 0.95rem; }
+
+#closeQR {
+  margin-top: 16px;
+  background: var(--indigo);
+  color: #fff;
+  border: none;
+  padding: 10px 24px;
+  border-radius: 6px;
+  cursor: pointer;
+  font-weight: 600;
+}
+#closeQR:hover { background: #14203a; }
+
+/* ===========================================================
+   Admin insights dashboard
+   (wider shell than the 560px booking pages)
+   =========================================================== */
+.page:has(.hero) { max-width: 980px; }
+
+.page-head {
+  display: flex;
+  flex-wrap: wrap;
+  justify-content: space-between;
+  align-items: flex-end;
+  gap: 24px;
+  margin-bottom: 36px;
+  padding-bottom: 24px;
+  border-bottom: 1px solid var(--border);
+}
+
+.page-head h1 { letter-spacing: -0.01em; }
+
+.controls { display: flex; align-items: flex-end; gap: 12px; }
+
+.field { display: flex; flex-direction: column; gap: 4px; margin-bottom: 0; }
+.field-label { font-size: 0.78rem; color: var(--ink-soft); font-weight: 500; }
+
+#dateInput { margin-top: 0; }
+
+.btn-refresh { background: var(--indigo); }
+.btn-refresh:hover { background: #223662; }
+.btn-refresh:active { background: #101c38; }
+
+.section-title {
+  font-size: 1.15rem;
+  margin: 0 0 16px;
+  padding: 0;
+  display: flex;
+  align-items: baseline;
+  gap: 10px;
+}
+
+.section-title-sub {
+  font-family: var(--font-body);
+  font-weight: 500;
+  font-size: 0.82rem;
+  color: var(--ink-soft);
+}
+
+.hero {
+  background: var(--surface);
+  border: 1px solid var(--border);
+  border-left: 5px solid var(--amber);
+  border-radius: var(--radius);
+  box-shadow: var(--shadow);
+  padding: 28px 32px;
+  margin-bottom: 24px;
+}
+
+.hero:has(#crowdCard .badge.green) { border-left-color: var(--green); }
+.hero:has(#crowdCard .badge.yellow) { border-left-color: var(--amber); }
+.hero:has(#crowdCard .badge.red) { border-left-color: var(--red); }
+
+.hero-body p { margin: 0 0 6px; }
+.hero-body p:last-child { margin-bottom: 0; }
+
+.hero-body strong {
+  font-family: var(--font-display);
+  font-size: 2.4rem;
+  font-weight: 600;
+  color: var(--indigo);
+  font-variant-numeric: tabular-nums;
+  display: inline-block;
+  margin-top: 2px;
+}
+
+.grid-two {
+  display: grid;
+  grid-template-columns: 1fr 1fr;
+  gap: 20px;
+  margin-bottom: 20px;
+}
+
+.panel {
+  background: var(--surface);
+  border: 1px solid var(--border);
+  border-radius: var(--radius);
+  box-shadow: var(--shadow);
+  padding: 24px 28px;
+}
+
+.panel-wide { margin-bottom: 0; }
+
+.panel-body p { margin: 0 0 8px; }
+.panel-body p:last-child { margin-bottom: 0; }
+
+.panel-body ul {
+  margin: 10px 0 0;
+  padding-left: 20px;
+  color: var(--ink-soft);
+  font-size: 0.92rem;
+}
+.panel-body li { margin-bottom: 4px; }
+
+.panel-body > p:last-child:not(:only-child) {
+  margin-top: 14px;
+  padding-top: 14px;
+  border-top: 1px solid var(--border);
+  font-weight: 600;
+  color: var(--ink);
+}
+
+/* Slot summary cards admin.js renders inside #bookingsCard — scoped
+   so this reuse of .bookingCard never collides with the flex-row
+   booking cards on the My Bookings / lookup pages above. */
+#bookingsCard .bookingCard {
+  display: block;
+  border: none;
+  border-top: 1px solid var(--border);
+  border-radius: 0;
+  padding: 14px 0;
+  margin: 0;
+  background: none;
+}
+#bookingsCard .bookingCard:first-child { border-top: none; padding-top: 0; }
+
+#bookingsCard .bookingCard strong {
+  font-family: var(--font-display);
+  font-size: 1.05rem;
+  color: var(--indigo);
+}
+
+#bookingsCard .bookingCard ul {
+  list-style: none;
+  margin: 8px 0 0;
+  padding: 0;
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+}
+#bookingsCard .bookingCard li { font-size: 0.92rem; color: var(--ink-soft); padding: 2px 0; }
+
+@media (max-width: 720px) {
+  .grid-two { grid-template-columns: 1fr; }
+  .page-head { flex-direction: column; align-items: stretch; }
+  .controls { justify-content: space-between; }
+  .hero-body strong { font-size: 1.9rem; }
+}

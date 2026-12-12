@@ -1,0 +1,71 @@
+<!DOCTYPE html>
+<html lang="en">
+
+<head>
+  <script src="business-time.js"></script>
+  <meta charset="UTF-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1.0">
+  <title>Yatra Sahayak - Family Registration</title>
+  <link rel="preconnect" href="https://fonts.googleapis.com">
+  <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
+  <link
+    href="https://fonts.googleapis.com/css2?family=Fraunces:opsz,wght@9..144,500;9..144,600&family=Inter:wght@400;500;600&display=swap"
+    rel="stylesheet">
+  <link rel="stylesheet" href="style.css">
+  <link rel="icon" href="/favicon.svg" />
+</head>
+
+<body>
+  <div class="page">
+
+    <h1>Book Your Darshan</h1>
+    <p class="page-intro">Apne family group ko register karo, visit date aur time slot choose karo.</p>
+
+    <form id="regForm">
+      <label>
+        Family Name
+        <input type="text" id="familyName" required>
+      </label>
+
+      <label>
+        Lead's Phone Number
+        <input type="tel" id="phone" required>
+      </label>
+
+      <label>Visit Date</label>
+      <div id="calendarNav">
+        <button type="button" id="prevMonth">◀</button>
+        <span id="calendarMonthLabel"></span>
+        <button type="button" id="nextMonth">▶</button>
+      </div>
+      <div id="calendarGrid"></div>
+      <input type="hidden" id="visitDate" required>
+
+      <label>Visit Time Slot</label>
+      <div id="slotCards"></div>
+      <input type="hidden" id="slotSelect" required>
+
+      <label>
+
+        Number of Members (max 15)
+        <input type="number" id="memberCount" min="1" max="15" required>
+      </label>
+
+      <!-- Member name + has-phone inputs yaha JS se dynamically add honge -->
+      <div id="memberInputs"></div>
+
+      <button type="submit">Register Family</button>
+    </form>
+
+    <div id="result"></div>
+
+  </div>
+  <script src="https://www.gstatic.com/firebasejs/10.7.0/firebase-app-compat.js"></script>
+  <script src="https://www.gstatic.com/firebasejs/10.7.0/firebase-firestore-compat.js"></script>
+  <script src="lib/qrcode.js"></script>
+  <script src="register.js"></script>
+  <script src="nav.js"></script>
+
+</body>
+
+</html>

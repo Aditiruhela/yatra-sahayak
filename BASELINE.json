@@ -1,0 +1,10 @@
+{
+  "original_zip_sha256": "273f4e54f08f02a4d42b76013fa7c8050244b93223e13d94b7bdcdddecdf30dd",
+  "original_unchanged": true,
+  "excluded_from_copy": [
+    ".env",
+    "serviceAccountKey.json",
+    ".venv/",
+    "__pycache__/"
+  ]
+}

@@ -1,0 +1,33 @@
+# Secrets — never commit
+.env
+.env.*
+!.env.example
+*.env.local
+serviceAccountKey.json
+*service-account*.json
+*-firebase-adminsdk-*.json
+*.pem
+*.key
+
+# Python virtualenv and cache
+.venv/
+venv/
+__pycache__/
+*.pyc
+
+# Node
+node_modules/
+
+# Local MongoDB data directory
+.mongo_data/
+
+# Firestore export — raw PII data, local only
+data-export/
+
+# Build outputs & logs
+dist/
+*.log
+
+# IDE and OS
+.DS_Store
+Thumbs.db

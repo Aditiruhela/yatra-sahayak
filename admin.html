@@ -1,0 +1,60 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <script src="business-time.js"></script>
+  <meta charset="UTF-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1.0">
+  <title>Yatra Sahayak · Insights</title>
+  <link rel="preconnect" href="https://fonts.googleapis.com">
+  <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
+  <link href="https://fonts.googleapis.com/css2?family=Fraunces:opsz,wght@9..144,500;9..144,600;9..144,700&family=Inter:wght@400;500;600;700&display=swap" rel="stylesheet">
+  <link rel="stylesheet" href="style.css">
+</head>
+<body>
+
+  <main class="page">
+
+    <header class="page-head">
+      <div>
+        <h1>Insights Dashboard</h1>
+        <p class="page-sub">Crowd, fairness and booking signals for pilgrim operations</p>
+      </div>
+
+      <form class="controls" id="controlsForm">
+        <label class="field">
+          <span class="field-label">Date</span>
+          <input type="date" id="dateInput">
+        </label>
+        <button type="button" id="refreshBtn" class="btn-refresh">Refresh</button>
+      </form>
+    </header>
+
+    <section class="hero" id="crowdSection">
+      <h2 class="section-title">Crowd forecast</h2>
+      <div id="crowdCard" class="hero-body">Loading…</div>
+    </section>
+
+    <div class="grid-two">
+      <section class="panel">
+        <h2 class="section-title">Fairness audit <span class="section-title-sub">Online vs. counter capacity</span></h2>
+        <div id="fairnessCard" class="panel-body">Loading…</div>
+      </section>
+
+      <section class="panel">
+        <h2 class="section-title">Experimental noisy count</h2>
+        <div id="privacyCard" class="panel-body">Loading…</div>
+      </section>
+    </div>
+
+    <section class="panel panel-wide">
+      <h2 class="section-title">Bookings <span class="section-title-sub">By slot</span></h2>
+      <div id="bookingsCard" class="panel-body">Loading…</div>
+    </section>
+
+  </main>
+
+  <script src="nav.js"></script>
+  <script src="admin.js"></script>
+
+</body>
+</html>
