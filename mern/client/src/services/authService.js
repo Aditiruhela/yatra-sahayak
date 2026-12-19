@@ -37,6 +37,13 @@ export const authService = {
     });
   },
 
+  changePassword(currentPassword, newPassword) {
+    return apiRequest(API_ENDPOINTS.AUTH_CHANGE_PASSWORD, {
+      method: 'POST',
+      body: JSON.stringify({ currentPassword, newPassword })
+    });
+  },
+
   logout() {
     return apiRequest(API_ENDPOINTS.AUTH_LOGOUT, { method: 'POST' }).catch(() => {});
   }

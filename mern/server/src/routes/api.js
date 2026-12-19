@@ -41,6 +41,7 @@ const {
   registerStaff,
   verifyVisitor,
   createUser,
+  changePassword,
   requireAuth
 } = require('../controllers/authController');
 const {
@@ -226,11 +227,12 @@ router.post('/auth/visitor-verify', verifyVisitor);
 
 // Admin-only: create a new staff or admin account (never ships a default password)
 router.post('/auth/create-user', requireAuth(['admin']), createUser);
+router.post('/auth/change-password', requireAuth(), changePassword);
 
 // ── Visitor Bookings & Slot Queries ─────────────────────────────────────────
 router.get('/slots', getSlots);
 router.post('/bookings', createBooking);
-router.post('/bookings/cancel', cancelBooking);
+router.post('/bookings/cancel', requireAuth(), cancelBooking);
 router.get('/bookings/my', getMyBookings);
 router.get('/bookings/family/:code', requireAuth(), getFamilyBookings);
 router.get('/bookings/:bookingId/qr', getBookingQr);

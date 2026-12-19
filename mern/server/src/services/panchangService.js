@@ -20,7 +20,8 @@ const BASELINE_FESTIVALS = [
 
 async function syncFestivals({ apiKey, year, mockResponse } = {}) {
   const currentYear = year || new Date().getFullYear();
-  const key = apiKey || process.env.FESTIVAL_API_KEY;
+  const rawKey = (apiKey || process.env.FESTIVAL_API_KEY || '').trim();
+  const key = (!rawKey || rawKey.toLowerCase().startsWith('your_') || rawKey.toLowerCase().startsWith('paste_')) ? '' : rawKey;
 
   // Read existing valid dates in DB so we preserve them on failure
   const existingConfig = await Config.findOne({ key: 'festivals' });

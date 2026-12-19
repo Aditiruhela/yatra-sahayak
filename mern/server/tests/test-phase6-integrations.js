@@ -132,7 +132,7 @@ async function testPhase6() {
     const authSyncRes = await fetch(`${baseUrl}/internal/festival-sync`, {
       method: 'POST',
       headers: {
-        'X-Internal-Key': env.JWT_ACCESS_SECRET
+        'X-Internal-Key': env.INTERNAL_SYNC_KEY || env.JWT_ACCESS_SECRET
       }
     });
     const authSyncData = await authSyncRes.json();

@@ -13,7 +13,9 @@
 process.env.NODE_ENV = 'test';
 process.env.MONGODB_MEMORY = 'true';
 
+const http = require('http');
 const jwt = require('jsonwebtoken');
+const { app } = require('../src/index');
 const { connectDB, disconnectDB } = require('../src/config/db');
 const User = require('../src/models/User');
 const Family = require('../src/models/Family');
@@ -156,6 +158,70 @@ async function runRolesTest() {
   const resShortPw = mockRes();
   await createUser(reqShortPw, resShortPw);
   check(resShortPw._status === 400, 'Security 12', 'Short password (< 8 chars) rejected (400)');
+
+  // ── HTTP Integration Verification (Express router + requireAuth + controllers) ──
+  const server = http.createServer(app);
+  await new Promise(resolve => server.listen(0, '127.0.0.1', resolve));
+  const { port } = server.address();
+  const baseUrl = `http://127.0.0.1:${port}/api`;
+
+  try {
+    // 13. HTTP POST /api/auth/visitor-verify without PIN -> 400
+    const httpNoPinRes = await fetch(`${baseUrl}/auth/visitor-verify`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ familyCode: 'FAMA11' })
+    });
+    check(httpNoPinRes.status === 400, 'Security 13 (HTTP)', 'POST /api/auth/visitor-verify without PIN rejected with 400');
+
+    // Obtain real visitor A token over HTTP
+    const httpVerifyRes = await fetch(`${baseUrl}/auth/visitor-verify`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ familyCode: 'FAMA11', accessPin: '4321' })
+    });
+    const httpVerifyData = await httpVerifyRes.json();
+    const httpVisitorAToken = httpVerifyData.token;
+    check(httpVerifyRes.status === 200 && Boolean(httpVisitorAToken), 'Security 14 (HTTP)', 'POST /api/auth/visitor-verify with valid PIN returns visitor token');
+
+    // 15. HTTP unauthenticated cancel -> 401
+    const httpCancelNoAuth = await fetch(`${baseUrl}/bookings/cancel`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ familyCode: 'FAMA11', bookingId: 'bk_a' })
+    });
+    check(httpCancelNoAuth.status === 401, 'Security 15 (HTTP)', 'Unauthenticated POST /api/bookings/cancel rejected with 401');
+
+    // 16. HTTP Visitor A reading Visitor B family -> 403
+    const httpReadOther = await fetch(`${baseUrl}/bookings/family/FAMB22`, {
+      headers: { Authorization: `Bearer ${httpVisitorAToken}` }
+    });
+    check(httpReadOther.status === 403, 'Security 16 (HTTP)', 'Visitor A blocked from reading Visitor B family over HTTP (403)');
+
+    // 17. HTTP Visitor A cancelling Visitor B booking -> 403
+    const httpCancelOther = await fetch(`${baseUrl}/bookings/cancel`, {
+      method: 'POST',
+      headers: {
+        'Content-Type': 'application/json',
+        Authorization: `Bearer ${httpVisitorAToken}`
+      },
+      body: JSON.stringify({ familyCode: 'FAMB22', bookingId: 'bk_b' })
+    });
+    check(httpCancelOther.status === 403, 'Security 17 (HTTP)', 'Visitor A blocked from cancelling Visitor B booking over HTTP (403)');
+
+    // 18. HTTP Visitor A cancelling own booking -> 200
+    const httpCancelOwn = await fetch(`${baseUrl}/bookings/cancel`, {
+      method: 'POST',
+      headers: {
+        'Content-Type': 'application/json',
+        Authorization: `Bearer ${httpVisitorAToken}`
+      },
+      body: JSON.stringify({ familyCode: 'FAMA11', bookingId: 'bk_a' })
+    });
+    check(httpCancelOwn.status === 200, 'Security 18 (HTTP)', 'Visitor A successfully cancels own booking over HTTP (200)');
+  } finally {
+    server.close();
+  }
 
   console.log(`\nResults: ${passed} passed, ${failed} failed\n`);
   await disconnectDB();

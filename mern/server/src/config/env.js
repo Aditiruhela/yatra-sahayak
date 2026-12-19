@@ -9,9 +9,8 @@ const path = require('path');
 const dotenv = require('dotenv');
 const { z } = require('zod');
 
-// Load environment from mern/server/.env then root .env
+// Load environment solely from primary mern/server/.env (Render injects process.env in prod)
 dotenv.config({ path: path.resolve(__dirname, '../../.env') });
-dotenv.config({ path: path.resolve(__dirname, '../../../.env') });
 
 const envSchema = z.object({
   // Required variables
@@ -45,7 +44,10 @@ const envSchema = z.object({
   INTERNAL_SYNC_KEY: z.string().optional(),
   RESEND_API_KEY: z.string().optional(),
   BREVO_API_KEY: z.string().optional(),
+  EMAIL_FROM: z.string().optional(),
+  BREVO_SENDER_EMAIL: z.string().optional(),
   SMS_PROVIDER: z.string().optional(),
+  PRIVACY_RELEASE_WINDOW_MS: z.string().optional(),
   NODE_ENV: z.string().default('development'),
 });
 

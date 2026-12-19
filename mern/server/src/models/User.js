@@ -19,6 +19,7 @@ const UserSchema = new mongoose.Schema({
 
   // Auth credentials
   passwordHash: { type: String, default: null },
+  mustChangePassword: { type: Boolean, default: false },
   authProviders: [{ type: String, enum: ['phone_otp', 'email', 'google', 'local'] }],
 
   // Role: pilgrim (default for devotees), staff (sevadar), admin (prabandhak)
@@ -71,6 +72,7 @@ UserSchema.methods.toSafeObject = function() {
     username: this.username,
     familyCode: this.familyCode,
     hasPassword: !!this.passwordHash,
+    mustChangePassword: !!this.mustChangePassword,
     authProviders: this.authProviders || [],
     createdAt: this.createdAt
   };

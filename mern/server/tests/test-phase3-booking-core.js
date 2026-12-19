@@ -128,10 +128,35 @@ async function testPhase3() {
     const familyCode = successfulBooking.familyCode;
     const bookingId = successfulBooking.bookingId;
 
-    // First cancel
-    const cancel1 = await fetch(`${baseUrl}/bookings/cancel`, {
+    // Unauthenticated cancellation must be rejected with 401
+    const unauthCancel = await fetch(`${baseUrl}/bookings/cancel`, {
       method: 'POST',
       headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ familyCode, bookingId })
+    });
+    if (unauthCancel.status === 401) {
+      console.log('✅ Unauthenticated cancellation rejected with HTTP 401');
+    } else {
+      console.error(`❌ Expected HTTP 401 for unauthenticated cancel, got ${unauthCancel.status}`);
+      failed = true;
+    }
+
+    // Verify visitor ownership via PIN before cancelling
+    const verifyRes = await fetch(`${baseUrl}/auth/visitor-verify`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ familyCode, accessPin: '1234' })
+    });
+    const verifyData = await verifyRes.json();
+    const visitorToken = verifyData.token;
+
+    // First cancel (authenticated owner)
+    const cancel1 = await fetch(`${baseUrl}/bookings/cancel`, {
+      method: 'POST',
+      headers: {
+        'Content-Type': 'application/json',
+        Authorization: `Bearer ${visitorToken}`
+      },
       body: JSON.stringify({ familyCode, bookingId })
     });
     const cancelData1 = await cancel1.json();
@@ -142,7 +167,10 @@ async function testPhase3() {
     // Second cancel (should be rejected as already cancelled)
     const cancel2 = await fetch(`${baseUrl}/bookings/cancel`, {
       method: 'POST',
-      headers: { 'Content-Type': 'application/json' },
+      headers: {
+        'Content-Type': 'application/json',
+        Authorization: `Bearer ${visitorToken}`
+      },
       body: JSON.stringify({ familyCode, bookingId })
     });
     const cancelData2 = await cancel2.json();

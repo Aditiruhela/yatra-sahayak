@@ -74,80 +74,53 @@ flowchart TD
 
 ```text
 yatra-sahayak/
-├── docker-compose.yml           # Production multi-container orchestration
-├── DEPLOY.md                    # Atlas, Render, Vercel step-by-step runbook
-├── README.md                    # Architecture, environment, getting started
-├── VIVA_NOTES.md                # Viva defense concepts & Q&A across phases
-├── PROGRESS.md                  # Phase tracking and verification records
+├── docs/                        # Structure, environment, Render deploy, cleanup & credentials guides
+├── render.yaml                  # Single-origin Render free-tier Blueprint
+├── docker-compose.yml           # Optional multi-container orchestration
+├── CUTOVER.md                   # Firestore -> MongoDB cutover runbook
+├── README.md                    # Architecture, getting started, test commands
 ├── package.json                 # Monorepo scripts (test, build, start)
 │
 ├── mern/
-│   ├── server/                  # Node.js + Express API Backend
-│   │   ├── Dockerfile           # Multi-stage production container (node:20-alpine)
+│   ├── server/                  # Node.js + Express API Backend & Static SPA Host
+│   │   ├── .env.example         # Primary backend environment template
 │   │   ├── package.json         # Backend dependencies & test scripts
-│   │   ├── src/
-│   │   │   ├── index.js         # Express app initialization, Helmet, CORS, Pino
-│   │   │   ├── config/          # Zod env schema validation, MongoDB connection, Logger
-│   │   │   ├── models/          # Slot, Family, User, Festival, AuditLog, OtpVerification
-│   │   │   ├── controllers/     # Booking, Checkin, Auth, Admin, Integrations
-│   │   │   ├── services/        # SlotsEngine, CrowdEngine, QRService, PrivacyService, SMS
-│   │   │   ├── integrations/    # Weather, Festivals, Groq AI Assistant, Safety Guardrail
-│   │   │   ├── routes/          # Express route bindings
-│   │   │   └── scripts/         # Idempotent migration & admin seeder
-│   │   └── tests/               # Master test suite runner & phase tests
-│   │       ├── unit/            # Pure function unit tests (slots, crowd, qr, privacy)
-│   │       ├── test-phase1-health.js
-│   │       ├── test-phase2-migration.js
-│   │       ├── test-phase3-booking-core.js
-│   │       ├── test-phase4-auth.js
-│   │       ├── test-phase5-checkin.js
-│   │       ├── test-phase6-integrations.js
-│   │       ├── test-phase8-fairness-privacy.js
-│   │       └── test-phase9-fullflow.js
+│   │   └── src/                 # Config, models, controllers, services, integrations, routes
 │   │
-│   └── client/                  # React 19 + Vite Frontend SPA
-│       ├── Dockerfile           # Multi-stage build (Vite -> Nginx)
-│       ├── nginx.conf           # SPA fallback + /api/ reverse proxy
-│       ├── vercel.json          # Vercel deployment rewrites
-│       ├── src/
-│       │   ├── App.jsx          # Root application component & layout
-│       │   ├── pages/           # Home, Book, MyBookings, Checkin, Assistant, Insights, Login
-│       │   ├── components/      # Navbar, Modals, Status Banners
-│       │   └── services/        # api.js client (zero secrets in bundle)
-│       └── tests/
-│           └── test-phase7-frontend.js
+│   └── client/                  # React + Vite Frontend SPA
+│       ├── .env.example         # Optional client env note (defaults to same-origin /api)
+│       ├── src/                 # Pages, components, hooks, locales, services, styles
+│       └── tests/               # Phase 7 build & secret bundle audit
 │
-├── data-export/                 # Exported Firestore JSON records (gitignored)
-├── scripts/                     # Python & Node migration and secret tools
-└── legacy/                      # Archived legacy prototype files
+├── scripts/                     # Secret generator, admin seed, cutover & benchmark utilities
+└── tests/                       # Legacy regression verification suites
 ```
 
 ---
 
 ## Environment Variables
 
-### Server (`mern/server/.env`)
+Use **`mern/server/.env`** as the single primary local backend configuration file (copy from [`mern/server/.env.example`](mern/server/.env.example)). See [`docs/ENVIRONMENT_SETUP.md`](docs/ENVIRONMENT_SETUP.md) for the complete reference and [`docs/RENDER_DEPLOYMENT.md`](docs/RENDER_DEPLOYMENT.md) for Render cloud deployment.
+
+### Key Server Variables (`mern/server/.env`)
 
 | Variable Name | Required | Description | Default / Source |
 |---------------|----------|-------------|-------------------|
-| `MONGODB_URI` | **Yes** | MongoDB connection string | `mongodb://127.0.0.1:27017/yatra_sahayak` |
+| `MONGODB_URI` | **Yes** | MongoDB Atlas SRV or local URI | `mongodb://127.0.0.1:27017/yatra_sahayak` |
 | `JWT_ACCESS_SECRET` | **Yes** | 64-byte random hex key for access tokens | `node scripts/genSecrets.js` |
 | `JWT_REFRESH_SECRET` | **Yes** | 64-byte random hex key for refresh tokens | `node scripts/genSecrets.js` |
 | `QR_HMAC_SECRET` | **Yes** | 64-byte random hex key for signing passes | `node scripts/genSecrets.js` |
-| `CLIENT_ORIGIN` | **Yes** | Allowed CORS frontend origin | `http://localhost:5173` |
-| `PORT` | **Yes** | HTTP API listen port | `8000` |
-| `GROQ_API_KEY` | No | API key for AI Assistant and Safety Guardrail | console.groq.com |
-| `GROQ_MODEL` | No | Model name for pilgrim chat assistant | `openai/gpt-oss-20b` |
-| `GROQ_SAFETY_MODEL` | No | Model name for prompt injection guardrail | `openai/gpt-oss-safeguard-20b` |
-| `OPENWEATHER_API_KEY` | No | OpenWeatherMap API key for Mathura forecast | openweathermap.org |
-| `FESTIVAL_API_KEY` | No | Shubh Panchang API key | shubh.live |
-| `SMS_PROVIDER` | No | SMS gateway provider for transactional OTP | Optional (Interim flow active) |
+| `CLIENT_ORIGIN` | No | Allowed CORS origin(s); auto-derived from `RENDER_EXTERNAL_URL` | `http://localhost:5173` |
+| `PORT` | **Yes** | HTTP API listen port | `8000` (local) / `10000` (Render) |
+| `GEMINI_API_KEY` | No | Google AI Studio key for free-form AI assistant chat | Optional (rule fallback built in) |
+| `GROQ_API_KEY` | No | Secondary LLM & safety classifier key (`console.groq.com`) | Optional (heuristic fallback built in) |
+| `OPENWEATHER_API_KEY` | No | OpenWeatherMap API key for Mathura forecast | Optional (neutral `1.0` fallback) |
+| `FESTIVAL_API_KEY` | No | ShubhAI Panchang API key | Optional (cached MongoDB baseline) |
+| `SMS_PROVIDER` | No | SMS gateway provider for transactional OTP | Optional (Interim login active) |
 
-### Client (`mern/client/.env`)
+### Client Default (`mern/client`)
 
-| Variable Name | Required | Description | Default |
-|---------------|----------|-------------|---------|
-| `VITE_API_BASE_URL` | **Yes** | Base URL for API calls (Zero secrets allowed) | `http://localhost:8000/api` |
+`mern/client/src/services/apiClient.js` defaults to `/api` (proxied locally by Vite to `http://localhost:8000` and served same-origin by Express in production). No private secrets or `.env` file are required in `mern/client`.
 
 ---
 

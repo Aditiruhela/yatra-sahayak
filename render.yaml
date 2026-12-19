@@ -16,37 +16,19 @@ services:
         value: /api
       - key: MONGODB_URI
         sync: false
-      - key: CLIENT_ORIGIN
-        sync: false
       - key: JWT_ACCESS_SECRET
         generateValue: true
       - key: JWT_REFRESH_SECRET
         generateValue: true
       - key: QR_HMAC_SECRET
         generateValue: true
-      - key: GEMINI_API_KEY
-        sync: false
+      - key: INTERNAL_SYNC_KEY
+        generateValue: true
+      - key: STAFF_ENROLLMENT_CODE
+        generateValue: true
       - key: GEMINI_MODEL
         value: gemini-3.5-flash-lite
-      - key: GROQ_API_KEY
-        sync: false
       - key: GROQ_MODEL
         value: openai/gpt-oss-20b
       - key: GROQ_SAFETY_MODEL
         value: openai/gpt-oss-safeguard-20b
-      - key: OPENWEATHER_API_KEY
-        sync: false
-      - key: FESTIVAL_API_KEY
-        sync: false
-      - key: ADMIN_EMAIL
-        sync: false
-      - key: ADMIN_PASSWORD
-        sync: false
-      - key: STAFF_EMAIL
-        sync: false
-      - key: STAFF_PASSWORD
-        sync: false
-      - key: STAFF_ENROLLMENT_CODE
-        sync: false
-      - key: INTERNAL_SYNC_KEY
-        generateValue: true

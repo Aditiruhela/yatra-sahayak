@@ -352,6 +352,10 @@ async function createBooking(req, res) {
  */
 async function cancelBooking(req, res) {
   try {
+    if (!req.user) {
+      return res.status(401).json({ error: 'Unauthorized: Sign-in required to cancel a booking.' });
+    }
+
     const { familyCode: rawCode, bookingId } = req.body;
 
     if (!rawCode || !bookingId) {
@@ -359,6 +363,27 @@ async function cancelBooking(req, res) {
     }
 
     const familyCode = rawCode.toUpperCase().trim();
+    const actorRole = req.user.role === 'visitor' ? 'pilgrim' : req.user.role;
+
+    if (!['admin', 'staff', 'pilgrim'].includes(actorRole)) {
+      return res.status(403).json({ error: 'Forbidden: Insufficient privileges to cancel booking.' });
+    }
+
+    if (actorRole === 'pilgrim') {
+      const userFamilyCode = (req.user.familyCode || '').toUpperCase().trim();
+      if (!userFamilyCode || userFamilyCode !== familyCode) {
+        const actorPhone = (req.user.phone || req.user.leadPhone || '').trim();
+        const actorId = req.user.id || req.user.userId || null;
+        const targetFamily = actorId ? await Family.findOne({ familyCode }) : null;
+        const phoneMatches = Boolean(actorPhone && targetFamily?.leadPhone && targetFamily.leadPhone === actorPhone);
+        const userIdMatches = Boolean(actorId && targetFamily?.userId && String(targetFamily.userId) === String(actorId));
+        if (!targetFamily || (!phoneMatches && !userIdMatches)) {
+          return res.status(403).json({
+            error: 'Forbidden: Aap sirf apne parivar ki booking hi cancel kar sakte hain.'
+          });
+        }
+      }
+    }
 
     // ── STEP 1: Atomically flip confirmed -> cancelled using elemMatch on status ──
     const updatedFamily = await Family.findOneAndUpdate(

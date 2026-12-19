@@ -1,6 +1,6 @@
 # Migration Report — Yatra Sahayak
 
-**Generated:** 2026-12-12T14:52:03.719Z  
+**Generated:** 2026-12-19T13:41:02.333Z  
 **Execution Type:** Idempotent Natural Key Upsert  
 
 ---
@@ -53,7 +53,6 @@ Per-slot comparison between the stored `bookedCount` in Firestore and the calcul
 | 2026-10-19 | n_slot6 | 4 | 4 | 0 | ✅ MATCH |
 | 2026-10-22 | n_slot8 | 0 | 0 | 0 | ✅ MATCH |
 | 2026-11-07 | n_slot7 | 2 | 2 | 0 | ✅ MATCH |
-| 2026-12-29 | n_slot1 | 5 | 5 | 0 | ✅ MATCH |
 
 ### Reconciliation Analysis
 

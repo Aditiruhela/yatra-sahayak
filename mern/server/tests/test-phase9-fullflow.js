@@ -188,9 +188,20 @@ async function testPhase9FullFlow() {
 
     // ── 6. STEP 6: CANCEL & SEAT RELEASE ────────────────────────────────────
     console.log('\n[Phase 9 Step 6] Devotee cancelling booking (must release seats)...');
-    const cancelRes = await fetch(`${baseUrl}/bookings/cancel`, {
+    const visitorAuthRes = await fetch(`${baseUrl}/auth/visitor-verify`, {
       method: 'POST',
       headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ familyCode, accessPin: '1234' })
+    });
+    const visitorAuthData = await visitorAuthRes.json();
+    const visitorToken = visitorAuthData.token;
+
+    const cancelRes = await fetch(`${baseUrl}/bookings/cancel`, {
+      method: 'POST',
+      headers: {
+        'Content-Type': 'application/json',
+        Authorization: `Bearer ${visitorToken}`
+      },
       body: JSON.stringify({ familyCode, bookingId })
     });
     const cancelData = await cancelRes.json();

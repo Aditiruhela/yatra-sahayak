@@ -7,6 +7,7 @@ import PageContainer from './components/layout/PageContainer';
 import Button from './components/common/Button';
 import Loader from './components/common/Loader';
 import FloatingAssistantButton from './components/common/FloatingAssistantButton';
+import FirstLoginPasswordBanner from './components/common/FirstLoginPasswordBanner';
 import DevotionalBackground from './components/layout/DevotionalBackground';
 import HomePage from './pages/HomePage';
 import BookDarshanPage from './pages/BookDarshanPage';
@@ -39,7 +40,7 @@ export default function App() {
   const [activePage, setActivePage] = useState(ROUTES.HOME);
   const [returnPage, setReturnPage] = useState(ROUTES.HOME);
   const [preselectedDate, setPreselectedDate] = useState('');
-  const { authUser, isStaffOrAdmin, isAdmin, loginUser, logoutUser } = useAuth();
+  const { authUser, isStaffOrAdmin, isAdmin, loginUser, updateAuthUser, logoutUser } = useAuth();
 
   const navigateTo = (page) => {
     if (page === ROUTES.LOGIN) {
@@ -85,6 +86,7 @@ export default function App() {
       />
 
       <main className="app-main">
+        <FirstLoginPasswordBanner authUser={authUser} onPasswordUpdated={updateAuthUser} />
         {activePage === ROUTES.HOME && (
           <HomePage onNavigate={navigateTo} onBookWithDate={handleBookWithDate} />
         )}

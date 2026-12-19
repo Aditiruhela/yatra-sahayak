@@ -231,54 +231,121 @@ async function interimLogin(req, res) {
   }
 }
 
+function isPlaceholderOrTestEmail(val) {
+  const clean = (val || '').trim().toLowerCase();
+  return !clean || clean.endsWith('.test') || clean.includes('example.com') || clean.startsWith('your_');
+}
+
+function isPlaceholderSecret(val) {
+  const clean = (val || '').trim().toLowerCase();
+  return !clean || clean.startsWith('your_') || clean.startsWith('paste_') || clean === 'changeme';
+}
+
 /**
- * Seed default accounts on startup only when credentials are supplied via environment variables.
+ * Seed default accounts on startup ONLY if they do not already exist (strictly idempotent).
+ * Never overwrites existing account passwords; marks seeded temporary accounts with mustChangePassword=true.
  */
 async function seedDefaultUsers() {
   try {
     const pwAdmin = (process.env.ADMIN_PASSWORD || '').trim();
-    if (pwAdmin) {
-      const adminHash = await bcrypt.hash(pwAdmin, 10);
-      await User.findOneAndUpdate(
-        { username: 'admin' },
-        {
-          $set: {
-            username: 'admin',
-            passwordHash: adminHash,
-            name: 'Mandir Prabandhak (Admin)',
-            role: 'admin',
-            authProviders: ['local']
-          }
-        },
-        { upsert: true, new: true }
-      );
-      console.log('[Auth] Admin account verified from ADMIN_PASSWORD env var.');
+    if (pwAdmin && !isPlaceholderSecret(pwAdmin)) {
+      const existingAdmin = await User.findOne({ username: 'admin' });
+      if (!existingAdmin) {
+        const adminHash = await bcrypt.hash(pwAdmin, 10);
+        const rawAdminEmail = (process.env.ADMIN_EMAIL || '').trim().toLowerCase();
+        await User.create({
+          username: 'admin',
+          ...(isPlaceholderOrTestEmail(rawAdminEmail) ? {} : { email: rawAdminEmail }),
+          passwordHash: adminHash,
+          mustChangePassword: true,
+          name: 'Mandir Prabandhak (Admin)',
+          role: 'admin',
+          authProviders: ['local']
+        });
+        console.log('[Auth] Admin account initialized from ADMIN_PASSWORD env var (password change recommended on first login).');
+      } else {
+        console.log('[Auth] Existing admin account preserved.');
+      }
     } else {
       console.log('[Auth] ADMIN_PASSWORD not set; skipping automatic admin seed (use npm run setup-admin).');
     }
 
     const pwStaff = (process.env.STAFF_PASSWORD || '').trim();
-    if (pwStaff) {
-      const staffHash = await bcrypt.hash(pwStaff, 10);
-      await User.findOneAndUpdate(
-        { username: 'staff' },
-        {
-          $set: {
-            username: 'staff',
-            passwordHash: staffHash,
-            name: 'Gate Sevadar (Staff)',
-            role: 'staff',
-            authProviders: ['local']
-          }
-        },
-        { upsert: true, new: true }
-      );
-      console.log('[Auth] Staff account verified from STAFF_PASSWORD env var.');
+    if (pwStaff && !isPlaceholderSecret(pwStaff)) {
+      const existingStaff = await User.findOne({ username: 'staff' });
+      if (!existingStaff) {
+        const staffHash = await bcrypt.hash(pwStaff, 10);
+        const rawStaffEmail = (process.env.STAFF_EMAIL || '').trim().toLowerCase();
+        await User.create({
+          username: 'staff',
+          ...(isPlaceholderOrTestEmail(rawStaffEmail) ? {} : { email: rawStaffEmail }),
+          passwordHash: staffHash,
+          mustChangePassword: true,
+          name: 'Gate Sevadar (Staff)',
+          role: 'staff',
+          authProviders: ['local']
+        });
+        console.log('[Auth] Staff account initialized from STAFF_PASSWORD env var (password change recommended on first login).');
+      } else {
+        console.log('[Auth] Existing staff account preserved.');
+      }
     } else {
       console.log('[Auth] STAFF_PASSWORD not set; skipping automatic staff seed.');
     }
   } catch (err) {
     console.error('[Auth Seed Error]', err);
+  }
+}
+
+/**
+ * POST /api/auth/change-password
+ * Authenticated users (including first-login temporary admin/staff) rotate their password securely.
+ */
+async function changePassword(req, res) {
+  try {
+    const userId = req.user?.id || req.user?.userId;
+    if (!userId) {
+      return res.status(401).json({ error: 'Authentication required.' });
+    }
+
+    const { currentPassword, newPassword } = req.body || {};
+    if (!currentPassword || !newPassword || typeof newPassword !== 'string') {
+      return res.status(400).json({ error: 'Current password aur naya password dono zaroori hain.' });
+    }
+
+    const trimmedNew = newPassword.trim();
+    if (trimmedNew.length < 8) {
+      return res.status(400).json({ error: 'Naya password kam se kam 8 aksharon ka hona chahiye.' });
+    }
+
+    if (trimmedNew === String(currentPassword).trim()) {
+      return res.status(400).json({ error: 'Naya password purane password se alag hona chahiye.' });
+    }
+
+    const user = await User.findById(userId);
+    if (!user) {
+      return res.status(404).json({ error: 'User nahi mila.' });
+    }
+
+    if (user.passwordHash) {
+      const valid = await user.comparePassword(String(currentPassword));
+      if (!valid) {
+        return res.status(401).json({ error: 'Current password galat hai.' });
+      }
+    }
+
+    user.passwordHash = await bcrypt.hash(trimmedNew, 10);
+    user.mustChangePassword = false;
+    await user.save();
+
+    return res.json({
+      success: true,
+      message: 'Password safaltapoorvak badal diya gaya hai.',
+      user: user.toSafeObject()
+    });
+  } catch (err) {
+    console.error('[Change Password Error]', err);
+    return res.status(500).json({ error: 'Password update nahi ho saka.' });
   }
 }
 
@@ -1109,7 +1176,13 @@ async function registerStaff(req, res) {
 async function verifyVisitor(req, res) {
   try {
     const { phone, accessPin, familyCode } = req.body;
-    const pin = (accessPin || '1234').trim();
+    const pin = typeof accessPin === 'string' ? accessPin.trim() : (accessPin != null ? String(accessPin).trim() : '');
+
+    if (!pin) {
+      return res.status(400).json({
+        error: 'Access PIN zaroori hai.'
+      });
+    }
 
     let query = {};
     if (familyCode && familyCode.trim()) {
@@ -1325,16 +1398,22 @@ function requireAuth(roles = []) {
           const userCode = (decoded.familyCode || '').toUpperCase().trim();
           if (!userCode || userCode !== targetCode) {
             const family = await Family.findOne({ familyCode: targetCode });
-            if (!family || (family.leadPhone !== decoded.phone && String(family.userId) !== String(decoded.id))) {
+            const actorPhone = (decoded.phone || decoded.leadPhone || '').trim();
+            const actorId = decoded.id || decoded.userId || null;
+            const phoneMatches = Boolean(actorPhone && family?.leadPhone && family.leadPhone === actorPhone);
+            const userIdMatches = Boolean(actorId && family?.userId && String(family.userId) === String(actorId));
+            // Pass-scoped visitor-verify tokens (no actorId) are strictly restricted to their verified familyCode
+            const allowCrossFamilyByAccount = Boolean(actorId && (phoneMatches || userIdMatches));
+            if (!family || !allowCrossFamilyByAccount) {
               return res.status(403).json({ error: 'Forbidden: Pilgrim A cannot read Pilgrim B family data.' });
             }
           }
         }
 
-        if (req.query?.phone && decoded.phone) {
+        const actorPhone = (decoded.phone || decoded.leadPhone || '').trim();
+        if (req.query?.phone && actorPhone) {
           const qPhone = req.query.phone.trim();
-          const uPhone = decoded.phone.trim();
-          if (qPhone !== uPhone) {
+          if (qPhone !== actorPhone) {
             return res.status(403).json({ error: 'Forbidden: Pilgrim cannot view bookings of another devotee phone number.' });
           }
         }
@@ -1372,6 +1451,7 @@ module.exports = {
   registerStaff,
   verifyVisitor,
   createUser,
+  changePassword,
   requireAuth,
   JWT_SECRET,
   STAFF_ENROLLMENT_CODE

@@ -23,13 +23,23 @@ const { invalidateFestivalCache } = require('../services/slotsEngine');
 const LAT = 27.4924;
 const LON = 77.6737;
 
-let currentStatus = env.FESTIVAL_API_KEY ? 'FALLBACK' : 'MISSING_KEY';
+function isMissingOrPlaceholderKey(val) {
+  const clean = (val || '').trim();
+  return !clean || clean.toLowerCase().startsWith('your_') || clean.toLowerCase().startsWith('paste_');
+}
+
+function getEffectiveFestivalKey(overrideKey) {
+  const candidate = overrideKey !== undefined ? overrideKey : process.env.FESTIVAL_API_KEY;
+  return isMissingOrPlaceholderKey(candidate) ? '' : String(candidate).trim();
+}
+
+let currentStatus = getEffectiveFestivalKey() ? 'FALLBACK' : 'MISSING_KEY';
 let lastSuccessAt = null;
 let lastSyncAttempt = 0;
 const ADMIN_COOLDOWN_MS = 60 * 60 * 1000; // 1 hour cooldown
 
 function status() {
-  if (!env.FESTIVAL_API_KEY || !env.FESTIVAL_API_KEY.trim()) {
+  if (!getEffectiveFestivalKey()) {
     return 'MISSING_KEY';
   }
   return currentStatus;
@@ -79,7 +89,7 @@ async function fetchFestivals(year = new Date().getFullYear()) {
  */
 async function syncFestivals({ apiKey, year, mockResponse, force = false } = {}) {
   const currentYear = Number(year || new Date().getFullYear());
-  const key = apiKey || env.FESTIVAL_API_KEY;
+  const key = getEffectiveFestivalKey(apiKey);
 
   // Rate-limit check for manual non-forced admin syncs (1-hour cooldown)
   const now = Date.now();

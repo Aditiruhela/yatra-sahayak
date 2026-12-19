@@ -2,12 +2,50 @@ const mongoose = require('mongoose');
 
 let memoryServer = null;
 
+function redactMongoUri(uri) {
+  if (!uri || typeof uri !== 'string') return '(empty)';
+  return uri.replace(/(mongodb(?:\+srv)?:\/\/)([^:@\s]+):([^@\s]+)@/i, '$1***:***@');
+}
+
+function inspectMongoUri(uri) {
+  if (!uri || typeof uri !== 'string') {
+    return { valid: false, reason: 'MONGODB_URI is empty.' };
+  }
+  const clean = uri.trim();
+  const isSrv = clean.startsWith('mongodb+srv://');
+  const isStd = clean.startsWith('mongodb://');
+  if (!isSrv && !isStd) {
+    return { valid: false, reason: 'MONGODB_URI must start with mongodb:// or mongodb+srv://.' };
+  }
+  if (/<[^>]+>/.test(clean)) {
+    return { valid: false, reason: 'MONGODB_URI still contains unreplaced <placeholder> brackets.' };
+  }
+  const afterScheme = clean.split('://', 2)[1] || '';
+  const atIdx = afterScheme.lastIndexOf('@');
+  if (atIdx !== -1) {
+    const creds = afterScheme.slice(0, atIdx);
+    const colonIdx = creds.indexOf(':');
+    if (colonIdx !== -1) {
+      const pass = creds.slice(colonIdx + 1);
+      if (/[\/?#\[\]]/.test(pass) || pass.includes('@')) {
+        return {
+          valid: false,
+          reason: 'MONGODB_URI password contains unencoded special characters (encode via encodeURIComponent).'
+        };
+      }
+    }
+  }
+  const hostPart = (atIdx !== -1 ? afterScheme.slice(atIdx + 1) : afterScheme).split('?')[0];
+  const dbName = hostPart.includes('/') ? hostPart.split('/').slice(1).join('/').trim() : '';
+  const isLocalhost = /\b(127\.0\.0\.1|localhost)\b/i.test(hostPart);
+  return { valid: true, isSrv, isLocalhost, dbName: dbName || '(default)' };
+}
+
 /**
  * Connect to MongoDB.
  *
  * Production/normal mode (NODE_ENV !== 'test' && MONGODB_MEMORY !== 'true'):
- *   Connects to MONGODB_URI. If the connection fails, throws an error.
- *   The caller (startServer) exits the process — NO silent in-memory fallback.
+ *   Validates MONGODB_URI without printing credentials and fails loudly if unreachable.
  *
  * Test mode (NODE_ENV === 'test' || MONGODB_MEMORY === 'true'):
  *   Falls back to MongoMemoryServer using local mongod binary so automated
@@ -22,6 +60,14 @@ async function connectDB(customUri) {
     process.env.MONGODB_URI ||
     'mongodb://127.0.0.1:27017/yatra_sahayak';
 
+  const check = inspectMongoUri(uri);
+  if (!check.valid) {
+    throw new Error(`[MongoDB] Invalid connection string configuration: ${check.reason}`);
+  }
+  if (!isTestMode && process.env.NODE_ENV === 'production' && check.isLocalhost) {
+    console.warn('[MongoDB] WARNING: NODE_ENV=production is pointing at a local MongoDB host. Set MONGODB_URI to MongoDB Atlas for cloud deployments.');
+  }
+
   try {
     const conn = await mongoose.connect(uri, {
       serverSelectionTimeoutMS: 5000
@@ -32,16 +78,11 @@ async function connectDB(customUri) {
     return conn;
   } catch (err) {
     if (!isTestMode) {
-      // In production, fail loudly — do NOT silently switch to empty storage.
       console.error(
-        `\n[MongoDB] CRITICAL: Cannot connect to ${uri}\n` +
-          `  Error: ${err.message}\n` +
-          `  Ensure MongoDB is running:\n` +
-          `    & "C:\\Program Files\\MongoDB\\Server\\8.2\\bin\\mongod.exe" ` +
-          `--dbpath "C:\\Users\\Dell\\Desktop\\yatra-sahayak\\.mongo_data" ` +
-          `--port 27017 --bind_ip 127.0.0.1\n`
+        `\n[MongoDB] CRITICAL: Cannot connect to ${redactMongoUri(uri)}\n` +
+          `  Error: ${err.message}\n`
       );
-      throw err; // startServer() will catch this and call process.exit(1)
+      throw err;
     }
 
     // ── Test / dev mode only: use isolated in-memory MongoDB ───────────────
@@ -79,4 +120,4 @@ async function disconnectDB() {
   }
 }
 
-module.exports = { connectDB, disconnectDB };
+module.exports = { connectDB, disconnectDB, redactMongoUri, inspectMongoUri };

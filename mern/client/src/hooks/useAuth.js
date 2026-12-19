@@ -28,6 +28,19 @@ export function useAuth() {
     return fallbackRoute;
   }, []);
 
+  const updateAuthUser = useCallback((updatedUser) => {
+    setAuthUser(prev => {
+      if (!prev) return prev;
+      const merged = { ...prev, ...updatedUser };
+      try {
+        localStorage.setItem(STORAGE_KEYS.AUTH, JSON.stringify(merged));
+      } catch {
+        // Ignore storage error
+      }
+      return merged;
+    });
+  }, []);
+
   const logoutUser = useCallback(() => {
     setAuthUser(null);
     try {
@@ -49,6 +62,7 @@ export function useAuth() {
     isStaffOrAdmin,
     isAdmin,
     loginUser,
+    updateAuthUser,
     logoutUser
   };
 }

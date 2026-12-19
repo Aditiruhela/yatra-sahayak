@@ -23,6 +23,7 @@ export const API_ENDPOINTS = Object.freeze({
   AUTH_OTP_SEND: '/auth/otp/send',
   AUTH_OTP_VERIFY: '/auth/otp/verify',
   AUTH_VISITOR_VERIFY: '/auth/visitor-verify',
+  AUTH_CHANGE_PASSWORD: '/auth/change-password',
   AUTH_LOGOUT: '/auth/logout',
   CALENDAR_MONTH: '/calendar/month',
   CALENDAR_SLOTS: '/calendar/slots',
