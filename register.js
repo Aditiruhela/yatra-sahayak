@@ -1,7 +1,7 @@
 // ============================================
 // Firebase (loaded dynamically from backend env config)
 // ============================================
-const API_BASE = window.YATRA_API_BASE || 'http://localhost:8000';
+const API_BASE = window.YATRA_API_BASE || ((window.location.hostname === 'localhost' || window.location.hostname === '127.0.0.1') ? 'http://localhost:8000' : '');
 let db = null;
 
 async function initFirebase() {
@@ -130,7 +130,7 @@ function crowdToColor(crowd, base = 50000) {
 
 async function fetchForecast() {
   try {
-    const url = "http://localhost:8000/api/weather";
+    const url = `${API_BASE}/api/weather`;
     return await (await fetch(url)).json();
   } catch (err) {
     console.warn('Weather fetch failed, using neutral multiplier:', err.message);

@@ -1,0 +1,52 @@
+services:
+  - type: web
+    name: yatra-sahayak
+    runtime: node
+    plan: free
+    region: singapore
+    healthCheckPath: /api/health
+    buildCommand: npm --prefix mern/client ci --include=dev && npm --prefix mern/client run build && npm --prefix mern/server ci --omit=dev
+    startCommand: npm --prefix mern/server start
+    envVars:
+      - key: NODE_ENV
+        value: production
+      - key: PORT
+        value: 10000
+      - key: VITE_API_BASE_URL
+        value: /api
+      - key: MONGODB_URI
+        sync: false
+      - key: CLIENT_ORIGIN
+        sync: false
+      - key: JWT_ACCESS_SECRET
+        generateValue: true
+      - key: JWT_REFRESH_SECRET
+        generateValue: true
+      - key: QR_HMAC_SECRET
+        generateValue: true
+      - key: GEMINI_API_KEY
+        sync: false
+      - key: GEMINI_MODEL
+        value: gemini-3.5-flash-lite
+      - key: GROQ_API_KEY
+        sync: false
+      - key: GROQ_MODEL
+        value: openai/gpt-oss-20b
+      - key: GROQ_SAFETY_MODEL
+        value: openai/gpt-oss-safeguard-20b
+      - key: OPENWEATHER_API_KEY
+        sync: false
+      - key: FESTIVAL_API_KEY
+        sync: false
+      - key: ADMIN_EMAIL
+        sync: false
+      - key: ADMIN_PASSWORD
+        sync: false
+      - key: STAFF_EMAIL
+        sync: false
+      - key: STAFF_PASSWORD
+        sync: false
+      - key: STAFF_ENROLLMENT_CODE
+        sync: false
+      - key: INTERNAL_SYNC_KEY
+        generateValue: true

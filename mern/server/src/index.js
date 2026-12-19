@@ -33,15 +33,61 @@ const apiRoutes = require('./routes/api');
 const app = express();
 const PORT = parseInt(env.PORT, 10) || 8000;
 
-// 2. Security Headers
-app.use(helmet());
+// Render and reverse-proxy deployments terminate TLS upstream and set X-Forwarded-* headers.
+app.set('trust proxy', 1);
 
-// 3. Strict CORS (origin locked to CLIENT_ORIGIN)
-app.use(cors({
-  origin: env.CLIENT_ORIGIN,
-  credentials: true,
-  methods: ['GET', 'POST', 'PUT', 'DELETE', 'OPTIONS'],
-  allowedHeaders: ['Content-Type', 'Authorization', 'X-Admin-Token', 'X-Internal-Key']
+// 2. Security Headers (preserve QR/canvas data & blob image rendering)
+app.use(helmet({
+  contentSecurityPolicy: {
+    directives: {
+      imgSrc: ["'self'", 'data:', 'blob:']
+    }
+  }
+}));
+
+// 3. Origin-aware CORS (supports comma-separated CLIENT_ORIGIN, RENDER_EXTERNAL_URL, and same-origin requests)
+function parseAllowedOrigins() {
+  const raw = [env.CLIENT_ORIGIN, process.env.RENDER_EXTERNAL_URL]
+    .filter(Boolean)
+    .join(',');
+  return new Set(
+    raw
+      .split(',')
+      .map(s => s.trim().replace(/\/+$/, ''))
+      .filter(Boolean)
+  );
+}
+
+app.use(cors((req, callback) => {
+  const origin = req.header('Origin');
+  if (!origin) {
+    return callback(null, { origin: true, credentials: true });
+  }
+
+  const normalizedOrigin = origin.trim().replace(/\/+$/, '');
+  const allowedSet = parseAllowedOrigins();
+  const reqHost = (req.get('x-forwarded-host') || req.get('host') || '').split(',')[0].trim();
+
+  let originHost = '';
+  try {
+    originHost = new URL(normalizedOrigin).host;
+  } catch {
+    originHost = '';
+  }
+
+  const isSameHost = Boolean(reqHost && originHost && originHost === reqHost);
+  const isDevLocal = env.NODE_ENV !== 'production' && /^https?:\/\/(localhost|127\.0\.0\.1)(:\d+)?$/i.test(normalizedOrigin);
+
+  if (allowedSet.has(normalizedOrigin) || isSameHost || isDevLocal) {
+    return callback(null, {
+      origin: true,
+      credentials: true,
+      methods: ['GET', 'POST', 'PUT', 'DELETE', 'OPTIONS'],
+      allowedHeaders: ['Content-Type', 'Authorization', 'X-Admin-Token', 'X-Internal-Key']
+    });
+  }
+
+  return callback(null, { origin: false });
 }));
 
 // 4. Structured Request Logging with Sensitive Field Redaction
@@ -91,14 +137,16 @@ async function startServer() {
     await ensureUserIndexes();
     await seedDefaultUsers();
 
-    // Ensure baseline festival configuration exists
-    await syncFestivals();
-
     // Ensure baseline learning roadmaps and project rubrics exist
     await ensureSeedRoadmaps();
 
-    const server = app.listen(PORT, () => {
-      logger.info(`[Yatra Sahayak] Backend server is running on http://localhost:${PORT}`);
+    // Sync external festival calendar in background so Render cold starts bind $PORT immediately
+    syncFestivals().catch(syncErr => {
+      logger.warn({ err: syncErr.message }, '[Yatra Sahayak] Background festival sync skipped/fallback');
+    });
+
+    const server = app.listen(PORT, '0.0.0.0', () => {
+      logger.info(`[Yatra Sahayak] Server listening on 0.0.0.0:${PORT} (NODE_ENV=${env.NODE_ENV})`);
     });
 
     server.on('error', (err) => {

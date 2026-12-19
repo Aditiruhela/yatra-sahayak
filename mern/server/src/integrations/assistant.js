@@ -10,6 +10,14 @@ const { GoogleGenAI } = require('@google/genai');
 const { env } = require('../config/env');
 const safetyIntegration = require('./safety');
 const {
+  executeWithResilience,
+  isProviderInCooldown,
+  recordBreakerSkip,
+  getProviderState,
+  publicAnswerCache,
+  parseRetryAfterMs
+} = require('../utils/llmResilience');
+const {
   getWeatherTool,
   getFestivalInfoTool,
   getSlotStatusTool,
@@ -22,19 +30,31 @@ const { parseNaturalDateContext, addDaysToKolkata } = require('../utils/datePars
 const { getKolkataTime } = require('../services/slotsEngine');
 
 const MODEL_NAME = env.GEMINI_MODEL || 'gemini-3.5-flash-lite';
+const GROQ_CHAT_MODEL = env.GROQ_MODEL || 'openai/gpt-oss-20b';
 
-let currentStatus = env.GEMINI_API_KEY ? 'LIVE' : 'FALLBACK';
-let lastSuccessAt = null;
+function getGeminiApiKey() {
+  return (process.env.GEMINI_API_KEY !== undefined ? process.env.GEMINI_API_KEY : env.GEMINI_API_KEY) || '';
+}
+
+function getGroqApiKey() {
+  return (process.env.GROQ_API_KEY !== undefined ? process.env.GROQ_API_KEY : env.GROQ_API_KEY) || '';
+}
 
 function status() {
-  if (!env.GEMINI_API_KEY || !env.GEMINI_API_KEY.trim()) {
+  const geminiKey = getGeminiApiKey().trim();
+  const groqKey = getGroqApiKey().trim();
+  if (!geminiKey && !groqKey) {
     return 'FALLBACK';
   }
-  return currentStatus;
+  if (geminiKey && isProviderInCooldown('gemini') && (!groqKey || isProviderInCooldown('groq_chat'))) {
+    return 'COOLDOWN';
+  }
+  const st = geminiKey ? getProviderState('gemini').status : getProviderState('groq_chat').status;
+  return st || 'LIVE';
 }
 
 function getLastSuccessAt() {
-  return lastSuccessAt;
+  return getProviderState('gemini').lastSuccessAt || getProviderState('groq_chat').lastSuccessAt;
 }
 
 const SYSTEM_INSTRUCTION = `You are Yatra Sahayak, an intelligent, warm, conversational, and highly accurate pilgrimage assistant for Shri Krishna Janmabhoomi Temple, Mathura.
@@ -512,10 +532,14 @@ async function deterministicGroundedSynthesis({ message, history, user, dateCont
   // Timings summary section
   if (timingsRes && (needTimings || !fetchAnyOperational)) {
     const aartiText = (timingsRes.aartis || []).slice(0, 5).map(a => `${a.name} (${a.time})`).join(' · ');
+    const asksSeasonalDiff = /summer|winter|garmi|sardi|antar|difference/i.test(cleanMessage);
+    const seasonalLines = asksSeasonalDiff && timingsRes.darshanSchedule
+      ? `\n• Summer Evening: ${timingsRes.darshanSchedule.summerEvening}\n• Winter Evening: ${timingsRes.darshanSchedule.winterEvening}`
+      : `\n• Evening: ${timingsRes.eveningDarshan}`;
     sections.push(
       lang === 'english'
-        ? `**Temple Timings (${targetDateStr}):**\n• Morning: ${timingsRes.morningDarshan}\n• Evening: ${timingsRes.eveningDarshan}\n• **Aarti Schedule:** ${aartiText}\n• Entry Gates: Gate 1 & Gate 3 (arrive 15 mins prior).`
-        : `**Mandir Darshan Samay (${targetDateStr}):**\n• Subah: ${timingsRes.morningDarshan}\n• Shaam: ${timingsRes.eveningDarshan}\n• **Aarti Schedule:** ${aartiText}`
+        ? `**Temple Timings (${targetDateStr}):**\n• Morning: ${timingsRes.morningDarshan}${seasonalLines}\n• **Aarti Schedule:** ${aartiText}\n• Entry Gates: Gate 1 & Gate 3 (arrive 15 mins prior).`
+        : `**Mandir Darshan Samay (${targetDateStr}):**\n• Subah: ${timingsRes.morningDarshan}${seasonalLines}\n• **Aarti Schedule:** ${aartiText}`
     );
   }
 
@@ -537,9 +561,219 @@ async function deterministicGroundedSynthesis({ message, history, user, dateCont
 }
 
 /**
+ * Cache eligibility check:
+ * Strictly caches ONLY unauthenticated public informational queries (never bookings or live seat counts).
+ */
+function canCachePublicQuery(dateContext, user) {
+  if (user) return false;
+  const intents = dateContext?.intents || {};
+  if (intents.isBookingLookup || intents.candidateCode || intents.wantsSlots || dateContext?.specificHour !== null) {
+    return false;
+  }
+  return Boolean(
+    intents.isGreeting ||
+    intents.isEducationalConceptQuery ||
+    intents.wantsGuidance ||
+    intents.wantsTimings ||
+    intents.wantsFestival ||
+    intents.wantsCrowd ||
+    intents.wantsWeather
+  );
+}
+
+/**
+ * Hybrid routing rule:
+ * Handles structured domain queries, greetings, FAQs, and private lookups deterministically
+ * without spending LLM API quota; reserves LLM calls for genuine free-form natural language.
+ */
+function shouldUseDeterministicDirect(dateContext, preferLlm = false) {
+  if (preferLlm) return false;
+  const intents = dateContext?.intents || {};
+  if (dateContext?.invalidDateRequested) return true;
+  if (intents.isGreeting || intents.isBookingLookup) return true;
+  if (intents.isEducationalConceptQuery || intents.wantsGuidance) return true;
+  if (dateContext?.comparisonDate) return true;
+  return Boolean(
+    intents.wantsSlots ||
+    intents.wantsCrowd ||
+    intents.wantsWeather ||
+    intents.wantsFestival ||
+    intents.wantsTimings ||
+    dateContext?.specificHour !== null
+  );
+}
+
+async function runGeminiConversation({ cleanMessage, history, user, dateContext, geminiClient }) {
+  const apiKey = getGeminiApiKey().trim();
+  const ai = geminiClient || new GoogleGenAI({ apiKey });
+  const toolsCalled = [];
+  const toolDataCollector = {};
+
+  const contents = [];
+  if (Array.isArray(history)) {
+    for (const item of history.slice(-8)) {
+      if (Array.isArray(item) && item.length === 2) {
+        const [role, text] = item;
+        if (role === 'user' || role === 'assistant') {
+          contents.push({
+            role: role === 'assistant' ? 'model' : 'user',
+            parts: [{ text }]
+          });
+        }
+      }
+    }
+  }
+
+  const targetDateStr = dateContext.targetDate?.dateStr || getKolkataTime().todayStr;
+  const userContextStr = user?.familyCode
+    ? `Authenticated Devotee FamilyCode: "${user.familyCode}". When user asks about their booking, call get_family_booking with familyCode "${user.familyCode}". Do NOT ask for their code.`
+    : 'Devotee is Anonymous (Unauthenticated). If user asks about their booking, ask for their 6-character Family Code or tell them to sign in.';
+
+  const structuredHint = `[System Context: Today in Mathura IST is ${dateContext.todayStr} (${dateContext.currentHour}:00). ` +
+    `Resolved Target Date: ${dateContext.explicitDateResolved ? targetDateStr : 'today/unspecified (' + targetDateStr + ')'}` +
+    `${dateContext.comparisonDate ? `, Comparison Date: ${dateContext.comparisonDate.dateStr}` : ''}; ` +
+    `Visitor Count: ${dateContext.visitorCount}; Time Preference: ${dateContext.timeOfDay || 'any'}; ` +
+    `Preferred Language: ${dateContext.responseLanguage}; History Turns: ${Array.isArray(history) ? history.length : 0}; ${userContextStr}]`;
+
+  contents.push({
+    role: 'user',
+    parts: [{ text: `${cleanMessage}\n${structuredHint}` }]
+  });
+
+  let finalReply = null;
+  let iterations = 0;
+  const MAX_ITERATIONS = 4;
+
+  while (iterations < MAX_ITERATIONS) {
+    iterations++;
+    const response = await executeWithResilience('gemini', async () => {
+      const generatePromise = ai.models.generateContent({
+        model: MODEL_NAME,
+        contents,
+        config: {
+          systemInstruction: SYSTEM_INSTRUCTION,
+          tools: [{ functionDeclarations: GEMINI_FUNCTION_DECLARATIONS }],
+          temperature: 0.2
+        }
+      });
+
+      const timeoutPromise = new Promise((_, reject) => {
+        const err = new Error('Gemini API call timed out after 12000ms');
+        err.name = 'TimeoutError';
+        setTimeout(() => reject(err), 12000);
+      });
+
+      return await Promise.race([generatePromise, timeoutPromise]);
+    }, { maxRetries: 1, baseDelayMs: 350 });
+
+    const functionCalls = response.functionCalls;
+    if (!functionCalls || functionCalls.length === 0) {
+      finalReply = response.text || response.candidates?.[0]?.content?.parts?.[0]?.text || '';
+      break;
+    }
+
+    const toolResponses = await Promise.all(
+      functionCalls.map(async (call) => {
+        const fnName = call.name;
+        const fnArgs = call.args || {};
+        toolsCalled.push(fnName);
+
+        let output;
+        try {
+          output = await executeTool(fnName, fnArgs, { user, dateContext });
+          toolDataCollector[fnName] = output;
+        } catch (toolErr) {
+          console.error(`[Assistant] Tool error (${fnName}):`, toolErr.message);
+          output = { error: 'Live data is temporarily unavailable. Please try again shortly.' };
+        }
+
+        return {
+          functionResponse: {
+            name: fnName,
+            response: { result: output }
+          }
+        };
+      })
+    );
+
+    contents.push(
+      response.candidates?.[0]?.content || {
+        role: 'model',
+        parts: functionCalls.map(c => ({ functionCall: c }))
+      }
+    );
+
+    contents.push({
+      role: 'user',
+      parts: toolResponses
+    });
+  }
+
+  return { finalReply, toolsCalled, toolDataCollector };
+}
+
+async function runGroqFallbackChat({ cleanMessage, history, dateContext, fetchImpl = global.fetch }) {
+  const groqKey = getGroqApiKey().trim();
+  if (!groqKey) return null;
+  if (isProviderInCooldown('groq_chat')) {
+    recordBreakerSkip('groq_chat');
+    return null;
+  }
+
+  const targetDateStr = dateContext.targetDate?.dateStr || getKolkataTime().todayStr;
+  const timings = await getTempleTimingsTool({ date: targetDateStr });
+
+  const messages = [
+    {
+      role: 'system',
+      content: `${SYSTEM_INSTRUCTION}\nAuthoritative Timing Summary (${targetDateStr}): Morning ${timings.morningDarshan}, Evening ${timings.eveningDarshan}. Reply concisely in ${dateContext.responseLanguage}.`
+    }
+  ];
+
+  if (Array.isArray(history)) {
+    for (const entry of history.slice(-4)) {
+      if (Array.isArray(entry) && entry.length === 2 && (entry[0] === 'user' || entry[0] === 'assistant')) {
+        messages.push({ role: entry[0], content: entry[1] });
+      }
+    }
+  }
+  messages.push({ role: 'user', content: cleanMessage });
+
+  const data = await executeWithResilience('groq_chat', async () => {
+    const res = await fetchImpl('https://api.groq.com/openai/v1/chat/completions', {
+      method: 'POST',
+      headers: {
+        'Content-Type': 'application/json',
+        Authorization: `Bearer ${groqKey}`
+      },
+      signal: AbortSignal.timeout(10000),
+      body: JSON.stringify({
+        model: GROQ_CHAT_MODEL,
+        messages,
+        max_tokens: 350,
+        temperature: 0.2
+      })
+    });
+
+    if (!res.ok) {
+      const err = new Error(`Groq chat HTTP ${res.status}`);
+      err.status = res.status;
+      err.headers = res.headers;
+      const retryMs = parseRetryAfterMs(res);
+      if (retryMs != null) err.body = JSON.stringify({ retryDelay: `${Math.ceil(retryMs / 1000)}s` });
+      throw err;
+    }
+
+    return await res.json();
+  }, { maxRetries: 1, baseDelayMs: 300 });
+
+  return data?.choices?.[0]?.message?.content?.trim() || null;
+}
+
+/**
  * Primary chat entry point.
  */
-async function handleChatQuery({ message, history = [], user = null }) {
+async function handleChatQuery({ message, history = [], user = null, options = {} }) {
   const startTime = Date.now();
 
   if (!message || typeof message !== 'string' || !message.trim()) {
@@ -548,8 +782,8 @@ async function handleChatQuery({ message, history = [], user = null }) {
 
   const cleanMessage = message.trim();
 
-  // 1. Safety guardrails run first
-  const safetyResult = await safetyIntegration.check(cleanMessage);
+  // 1. Safety guardrails run first (local heuristic + optional Groq classifier with breaker)
+  const safetyResult = await safetyIntegration.check(cleanMessage, { fetchImpl: options.safetyFetchImpl });
   if (!safetyResult.safe) {
     console.warn(`[Assistant] Safety filter blocked query: "${cleanMessage.slice(0, 50)}..."`);
     return {
@@ -557,7 +791,8 @@ async function handleChatQuery({ message, history = [], user = null }) {
       reply: safetyResult.reason || 'Aapka anurodh mandir suraksha niyamon ke anusaar sweekar nahi kiya ja sakta.',
       safe: false,
       grounded: true,
-      toolsCalled: []
+      toolsCalled: [],
+      provider: 'safety_filter'
     };
   }
 
@@ -565,149 +800,132 @@ async function handleChatQuery({ message, history = [], user = null }) {
   const dateContext = parseNaturalDateContext(cleanMessage, history);
   const targetDateStr = dateContext.targetDate?.dateStr || getKolkataTime().todayStr;
 
-  // Deterministic pre-checks: invalid calendar dates or missing date on bare availability ask
-  if (dateContext.invalidDateRequested) {
-    const res = await deterministicGroundedSynthesis({ message: cleanMessage, history, user, dateContext });
-    return { response: res.reply, reply: res.reply, grounded: true, safe: true, toolsCalled: res.toolsCalled, data: res.groundedData };
-  }
+  // 3. Public Informational TTL Cache (never used for personal bookings or live slot availability)
+  const isCacheable = !options.bypassCache && canCachePublicQuery(dateContext, user);
+  const cacheKey = isCacheable
+    ? publicAnswerCache.buildKey({
+        normalizedQuery: cleanMessage,
+        lang: dateContext.responseLanguage,
+        dateStr: targetDateStr
+      })
+    : null;
 
-  if (dateContext.intents?.wantsSlots && !dateContext.explicitDateResolved && !dateContext.comparisonDate && !dateContext.intents?.wantsRecommendation) {
-    const res = await deterministicGroundedSynthesis({ message: cleanMessage, history, user, dateContext });
-    return { response: res.reply, reply: res.reply, grounded: true, safe: true, toolsCalled: res.toolsCalled, data: res.groundedData };
-  }
-
-  // 3. Gemini Reasoning & Tool Calling Loop when API key is configured
-  if (env.GEMINI_API_KEY && env.GEMINI_API_KEY.trim()) {
-    try {
-      const ai = new GoogleGenAI({ apiKey: env.GEMINI_API_KEY });
-      const toolsCalled = [];
-      const toolDataCollector = {};
-
-      const contents = [];
-      if (Array.isArray(history)) {
-        for (const item of history.slice(-8)) {
-          if (Array.isArray(item) && item.length === 2) {
-            const [role, text] = item;
-            if (role === 'user' || role === 'assistant') {
-              contents.push({
-                role: role === 'assistant' ? 'model' : 'user',
-                parts: [{ text }]
-              });
-            }
-          }
-        }
-      }
-
-      const userContextStr = user?.familyCode
-        ? `Authenticated Devotee FamilyCode: "${user.familyCode}". When user asks about their booking, call get_family_booking with familyCode "${user.familyCode}". Do NOT ask for their code.`
-        : 'Devotee is Anonymous (Unauthenticated). If user asks about their booking, ask for their 6-character Family Code or tell them to sign in.';
-
-      const structuredHint = `[System Context: Today in Mathura IST is ${dateContext.todayStr} (${dateContext.currentHour}:00). ` +
-        `Resolved Target Date: ${dateContext.explicitDateResolved ? targetDateStr : 'today/unspecified (' + targetDateStr + ')'}` +
-        `${dateContext.comparisonDate ? `, Comparison Date: ${dateContext.comparisonDate.dateStr}` : ''}; ` +
-        `Visitor Count: ${dateContext.visitorCount}; Time Preference: ${dateContext.timeOfDay || 'any'}; ` +
-        `Preferred Language: ${dateContext.responseLanguage}; History Turns: ${Array.isArray(history) ? history.length : 0}; ${userContextStr}]`;
-
-      contents.push({
-        role: 'user',
-        parts: [{ text: `${cleanMessage}\n${structuredHint}` }]
-      });
-
-      let finalReply = null;
-      let iterations = 0;
-      const MAX_ITERATIONS = 4;
-
-      while (iterations < MAX_ITERATIONS) {
-        iterations++;
-        const generatePromise = ai.models.generateContent({
-          model: MODEL_NAME,
-          contents,
-          config: {
-            systemInstruction: SYSTEM_INSTRUCTION,
-            tools: [{ functionDeclarations: GEMINI_FUNCTION_DECLARATIONS }],
-            temperature: 0.2
-          }
-        });
-
-        const timeoutPromise = new Promise((_, reject) =>
-          setTimeout(() => reject(new Error('Gemini API call timed out after 20000ms')), 20000)
-        );
-
-        const response = await Promise.race([generatePromise, timeoutPromise]);
-        const functionCalls = response.functionCalls;
-
-        if (!functionCalls || functionCalls.length === 0) {
-          finalReply = response.text || response.candidates?.[0]?.content?.parts?.[0]?.text || '';
-          break;
-        }
-
-        const toolResponses = await Promise.all(
-          functionCalls.map(async (call) => {
-            const fnName = call.name;
-            const fnArgs = call.args || {};
-            toolsCalled.push(fnName);
-
-            let output;
-            try {
-              output = await executeTool(fnName, fnArgs, { user, dateContext });
-              toolDataCollector[fnName] = output;
-            } catch (toolErr) {
-              console.error(`[Assistant] Tool error (${fnName}):`, toolErr.message);
-              output = { error: 'Live data is temporarily unavailable. Please try again shortly.' };
-            }
-
-            return {
-              functionResponse: {
-                name: fnName,
-                response: { result: output }
-              }
-            };
-          })
-        );
-
-        contents.push(
-          response.candidates?.[0]?.content || {
-            role: 'model',
-            parts: functionCalls.map(c => ({ functionCall: c }))
-          }
-        );
-
-        contents.push({
-          role: 'user',
-          parts: toolResponses
-        });
-      }
-
-      if (finalReply && finalReply.trim()) {
-        lastSuccessAt = new Date();
-        currentStatus = 'LIVE';
-
-        const validatedReply = validateAndRefineLlmReply(finalReply, {
-          cleanMessage,
-          history,
-          dateContext,
-          toolDataCollector
-        });
-
-        console.log(`[Assistant] Intent: llm_grounded | Dates: [${targetDateStr}] | Visitors: ${dateContext.visitorCount} | Lang: ${dateContext.responseLanguage} | Tools: [${toolsCalled.join(', ')}] | (${Date.now() - startTime}ms)`);
-
-        return {
-          response: validatedReply,
-          reply: validatedReply,
-          grounded: true,
-          safe: true,
-          toolsCalled,
-          data: toolDataCollector,
-          provider: 'gemini'
-        };
-      }
-    } catch (geminiErr) {
-      console.warn(`[Assistant] Gemini fallback triggered (${geminiErr.message}).`);
-      currentStatus = 'FALLBACK';
+  if (cacheKey) {
+    const cached = publicAnswerCache.get(cacheKey);
+    if (cached) {
+      return {
+        ...cached,
+        cached: true,
+        provider: `${cached.provider || 'cache'}_cached`
+      };
     }
   }
 
-  // 4. Multi-Intent Deterministic Grounded Fallback
+  // 4. Hybrid Deterministic Fast-Path for greetings, FAQs, private lookups, and structured queries
+  const useDeterministicDirectly = shouldUseDeterministicDirect(dateContext, Boolean(options.preferLlm));
+  if (useDeterministicDirectly) {
+    const det = await deterministicGroundedSynthesis({ message: cleanMessage, history, user, dateContext });
+    const responseObj = {
+      response: det.reply,
+      reply: det.reply,
+      grounded: true,
+      safe: true,
+      toolsCalled: det.toolsCalled || [],
+      data: det.groundedData || null,
+      provider: 'rule_grounded'
+    };
+
+    if (cacheKey && responseObj.reply) {
+      const ttlMs = (dateContext.intents?.wantsCrowd || dateContext.intents?.wantsWeather)
+        ? 3 * 60 * 1000
+        : 10 * 60 * 1000;
+      publicAnswerCache.set(cacheKey, responseObj, ttlMs);
+    }
+
+    return responseObj;
+  }
+
+  // 5. Gemini Reasoning & Tool Calling Loop (resilient, with Retry-After circuit breaker)
+  const geminiKey = getGeminiApiKey().trim();
+  if (geminiKey || options.geminiClient) {
+    if (isProviderInCooldown('gemini')) {
+      recordBreakerSkip('gemini');
+    } else {
+      try {
+        const { finalReply, toolsCalled, toolDataCollector } = await runGeminiConversation({
+          cleanMessage,
+          history,
+          user,
+          dateContext,
+          geminiClient: options.geminiClient
+        });
+
+        if (finalReply && finalReply.trim()) {
+          const validatedReply = validateAndRefineLlmReply(finalReply, {
+            cleanMessage,
+            history,
+            dateContext,
+            toolDataCollector
+          });
+
+          const responseObj = {
+            response: validatedReply,
+            reply: validatedReply,
+            grounded: true,
+            safe: true,
+            toolsCalled,
+            data: toolDataCollector,
+            provider: 'gemini'
+          };
+
+          if (cacheKey) {
+            publicAnswerCache.set(cacheKey, responseObj, 5 * 60 * 1000);
+          }
+
+          console.log(`[Assistant] Intent: llm_grounded | Dates: [${targetDateStr}] | Visitors: ${dateContext.visitorCount} | Lang: ${dateContext.responseLanguage} | Tools: [${toolsCalled.join(', ')}] | (${Date.now() - startTime}ms)`);
+          return responseObj;
+        }
+      } catch (geminiErr) {
+        console.warn(`[Assistant] Gemini fallback triggered (${geminiErr.message}).`);
+      }
+    }
+  }
+
+  // 6. Optional Secondary Free Provider (Groq) for genuinely open-ended queries when Gemini is unavailable
+  const groqKey = getGroqApiKey().trim();
+  if ((groqKey || options.groqFetchImpl) && !dateContext.intents?.isBookingLookup) {
+    if (isProviderInCooldown('groq_chat')) {
+      recordBreakerSkip('groq_chat');
+    } else {
+      try {
+        const groqReply = await runGroqFallbackChat({
+          cleanMessage,
+          history,
+          dateContext,
+          fetchImpl: options.groqFetchImpl || global.fetch
+        });
+        if (groqReply) {
+          const responseObj = {
+            response: groqReply,
+            reply: groqReply,
+            grounded: true,
+            safe: true,
+            toolsCalled: ['get_temple_timings'],
+            data: null,
+            provider: 'groq_fallback'
+          };
+          if (cacheKey) {
+            publicAnswerCache.set(cacheKey, responseObj, 5 * 60 * 1000);
+          }
+          return responseObj;
+        }
+      } catch (groqErr) {
+        console.warn(`[Assistant] Groq secondary fallback triggered (${groqErr.message}).`);
+      }
+    }
+  }
+
+  // 7. Guaranteed Rule-Based Grounded Fallback
   const fallbackResult = await deterministicGroundedSynthesis({
     message: cleanMessage,
     history,
@@ -715,10 +933,9 @@ async function handleChatQuery({ message, history = [], user = null }) {
     dateContext
   });
 
-  lastSuccessAt = new Date();
   console.log(`[Assistant] Intent: fallback_grounded | Dates: [${targetDateStr}] | Visitors: ${dateContext.visitorCount} | Lang: ${dateContext.responseLanguage} | Tools: [${(fallbackResult.toolsCalled || []).join(', ')}] | (${Date.now() - startTime}ms)`);
 
-  return {
+  const responseObj = {
     response: fallbackResult.reply,
     reply: fallbackResult.reply,
     grounded: true,
@@ -727,6 +944,12 @@ async function handleChatQuery({ message, history = [], user = null }) {
     data: fallbackResult.groundedData || null,
     provider: 'fallback'
   };
+
+  if (cacheKey && responseObj.reply) {
+    publicAnswerCache.set(cacheKey, responseObj, 3 * 60 * 1000);
+  }
+
+  return responseObj;
 }
 
 // ── Backward-compatible helpers ──────────────────────────────────────────────
@@ -776,9 +999,11 @@ module.exports = {
   validateAndRefineLlmReply,
   status,
   getLastSuccessAt,
+  shouldUseDeterministicDirect,
+  canCachePublicQuery,
   MODEL_NAME,
   GEMINI_MODEL: MODEL_NAME,
-  GROQ_MODEL: MODEL_NAME,
+  GROQ_MODEL: GROQ_CHAT_MODEL,
   toolGetSlots,
   toolGetFamilyBooking,
   toolGetCrowd,

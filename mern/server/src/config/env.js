@@ -18,7 +18,8 @@ const envSchema = z.object({
   MONGODB_URI: z.string({ required_error: 'MONGODB_URI' }).min(1, 'MONGODB_URI'),
   JWT_ACCESS_SECRET: z.string({ required_error: 'JWT_ACCESS_SECRET' }).min(1, 'JWT_ACCESS_SECRET'),
   JWT_REFRESH_SECRET: z.string({ required_error: 'JWT_REFRESH_SECRET' }).min(1, 'JWT_REFRESH_SECRET'),
-  CLIENT_ORIGIN: z.string({ required_error: 'CLIENT_ORIGIN' }).min(1, 'CLIENT_ORIGIN'),
+  CLIENT_ORIGIN: z.string().default(process.env.RENDER_EXTERNAL_URL || 'http://localhost:5173'),
+  COOKIE_SAME_SITE: z.enum(['lax', 'strict', 'none']).optional(),
   PORT: z.string().default('8000'),
   QR_HMAC_SECRET: z.string({ required_error: 'QR_HMAC_SECRET' }).min(1, 'QR_HMAC_SECRET'),
 

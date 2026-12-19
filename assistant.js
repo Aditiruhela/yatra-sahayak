@@ -1,5 +1,5 @@
-// Apna backend jahan bhi deploy karo (local ya Render/Railway), wo URL yahan daalo.
-const API_BASE = "http://localhost:8000";
+// Uses explicit window.YATRA_API_BASE, localhost FastAPI in local dev, or same-origin in production.
+const API_BASE = window.YATRA_API_BASE || ((window.location.hostname === 'localhost' || window.location.hostname === '127.0.0.1') ? 'http://localhost:8000' : '');
 
 const chatWindow = document.getElementById('chatWindow');
 const chatForm = document.getElementById('chatForm');

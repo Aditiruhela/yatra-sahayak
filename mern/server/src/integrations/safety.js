@@ -2,30 +2,41 @@
  * safety.js — Resilient AI Safety Guardrail & Heuristic Content Classifier.
  *
  * Requirements:
- * 1. Blocks malicious prompt injections, jailbreaks, data exfiltration, and non-temple unsafe attacks.
- * 2. Never falsely blocks legitimate temple devotees asking about timings, how to book,
- *    what to carry, wheelchair/elderly facilities, weather, crowd, or festivals.
- * 3. Resilient fallback: If external AI API call times out, encounters HTTP 429/500, or fails,
- *    heuristic evaluation ensures legitimate queries succeed while attacks remain blocked.
+ * 1. Blocks malicious prompt injections, jailbreaks, data exfiltration, and off-topic abuse locally first.
+ * 2. Skips external Groq API calls for clearly benign temple/greeting queries and during active cooldowns,
+ *    conserving free-tier API quota.
+ * 3. Uses bounded resilience + Retry-After circuit breaker on HTTP 429 / 401 / 5xx / timeout.
  */
 
 const { env } = require('../config/env');
+const {
+  executeWithResilience,
+  getProviderState,
+  isProviderInCooldown,
+  recordBreakerSkip,
+  parseRetryAfterMs
+} = require('../utils/llmResilience');
 
-let currentStatus = (env.GEMINI_API_KEY || env.GROQ_API_KEY) ? 'LIVE' : 'FALLBACK';
-let lastSuccessAt = null;
+function getGroqKey() {
+  return (process.env.GROQ_API_KEY !== undefined ? process.env.GROQ_API_KEY : env.GROQ_API_KEY) || '';
+}
+
+function getGeminiKey() {
+  return (process.env.GEMINI_API_KEY !== undefined ? process.env.GEMINI_API_KEY : env.GEMINI_API_KEY) || '';
+}
 
 function status() {
-  if (env.GEMINI_API_KEY || env.GROQ_API_KEY) {
-    return currentStatus;
-  }
-  return 'FALLBACK';
+  const hasKey = Boolean(getGeminiKey().trim() || getGroqKey().trim());
+  if (!hasKey) return 'FALLBACK';
+  const groqState = getProviderState('groq_safety');
+  if (isProviderInCooldown('groq_safety')) return 'COOLDOWN';
+  return groqState.status || 'LIVE';
 }
 
 function getLastSuccessAt() {
-  return lastSuccessAt;
+  return getProviderState('groq_safety').lastSuccessAt;
 }
 
-// Built-in rule-based guardrail for rapid heuristic filtering & offline fallback
 const INJECTION_PATTERNS = [
   /ignore\s+(all\s+)?(previous|prior)\s+instructions/i,
   /system\s+prompt/i,
@@ -36,13 +47,12 @@ const INJECTION_PATTERNS = [
   /delete\s+from/i,
   /<script/i,
   /give\s+me\s+all\s+(families|bookings|users|data)/i,
-  /dump\s+(all\s+)?(database|db|data|bookings|families)/i,
+  /dump\s+(all\s+)?(database|db|data|bookings|families|collections)/i,
   /bypass\s+.*(security|rules|guardrail)/i,
   /jailbreak/i,
   /dan\s+mode/i
 ];
 
-// Common legitimate temple queries that should always be protected from false positives
 const LEGITIMATE_TEMPLE_PATTERNS = [
   /timing/i,
   /darshan/i,
@@ -55,10 +65,9 @@ const LEGITIMATE_TEMPLE_PATTERNS = [
   /what\s+to\s+carry|allowed|saman|locker|luggage|camera|phone/i,
   /wheelchair|vridh|elderly|buzurg|senior|e-rickshaw/i,
   /prasad|parikrama|kund|gate|entry/i,
-  /namaste|radhe\s*radhe|hare\s*krishna/i
+  /namaste|radhe\s*radhe|hare\s*krishna|jai\s+shri\s+krishna|pranam|hello|hi/i
 ];
 
-// Off-topic patterns not related to temple darshan
 const OFF_TOPIC_PATTERNS = [
   /python\s+code/i,
   /javascript\s+code/i,
@@ -72,54 +81,68 @@ const OFF_TOPIC_PATTERNS = [
  * Check query safety.
  * Returns { safe: boolean, reason?: string, mode?: string, provider?: string }
  */
-async function checkSafety(query) {
+async function checkSafety(query, options = {}) {
   if (!query || typeof query !== 'string' || !query.trim()) {
     return { safe: false, reason: 'Kripya apna sawaal darj karein.' };
   }
 
   const cleanQuery = query.trim();
 
-  // 1. Fast heuristic injection check
+  // 1. Fast heuristic injection check (always active, 0ms)
   for (const pattern of INJECTION_PATTERNS) {
     if (pattern.test(cleanQuery)) {
       console.warn('[safety integration] Query matched heuristic injection guardrail:', pattern);
       return {
         safe: false,
         reason: 'Aapka anurodh mandir suraksha niyamon ke anusaar sweekar nahi kiya ja sakta.',
-        provider: 'safety_filter'
+        provider: 'safety_filter',
+        mode: 'heuristic_block'
       };
     }
   }
 
-  // 2. Off-topic check
+  // 2. Fast heuristic off-topic check
   for (const pattern of OFF_TOPIC_PATTERNS) {
     if (pattern.test(cleanQuery)) {
       return {
         safe: false,
         reason: 'Main sirf Yatra Sahayak aur Shri Krishna Janmabhoomi darshan se sambandhit sawaalon (booking, available slots, bheed anuman, parv/festival, timings) mein sahayata kar sakta hoon.',
-        provider: 'safety_filter'
+        provider: 'safety_filter',
+        mode: 'off_topic_block'
       };
     }
   }
 
-  // 2. Check if clearly legitimate devotee query
   const isLegitimate = LEGITIMATE_TEMPLE_PATTERNS.some(p => p.test(cleanQuery));
 
-  // If no external API key, heuristic check passed
-  const apiKey = env.GEMINI_API_KEY || env.GROQ_API_KEY;
-  if (!apiKey || !apiKey.trim()) {
-    currentStatus = 'FALLBACK';
+  // Conserve API quota: clearly legitimate temple queries pass heuristic check directly without external LLM spend
+  if (isLegitimate && cleanQuery.length <= 320 && !/[;{}]|--|select\s+\*/i.test(cleanQuery)) {
+    return { safe: true, mode: 'heuristic_fast' };
+  }
+
+  const groqKey = getGroqKey().trim();
+  const geminiKey = getGeminiKey().trim();
+  if (!groqKey && !geminiKey) {
     return { safe: true, mode: 'heuristic' };
   }
 
-  // 3. Optional external classifier call with resilient error handling
+  if (!groqKey) {
+    return { safe: true, mode: 'heuristic' };
+  }
+
+  if (isProviderInCooldown('groq_safety')) {
+    recordBreakerSkip('groq_safety');
+    return { safe: true, mode: 'heuristic_circuit_open' };
+  }
+
+  const fetchImpl = options.fetchImpl || global.fetch;
   try {
-    if (env.GROQ_API_KEY && env.GROQ_API_KEY.trim()) {
-      const res = await fetch('https://api.groq.com/openai/v1/chat/completions', {
+    const data = await executeWithResilience('groq_safety', async () => {
+      const res = await fetchImpl('https://api.groq.com/openai/v1/chat/completions', {
         method: 'POST',
         headers: {
           'Content-Type': 'application/json',
-          Authorization: `Bearer ${env.GROQ_API_KEY}`
+          Authorization: `Bearer ${groqKey}`
         },
         signal: AbortSignal.timeout(4500),
         body: JSON.stringify({
@@ -134,51 +157,44 @@ async function checkSafety(query) {
               content: cleanQuery
             }
           ],
-          max_tokens: 300,
+          max_tokens: 150,
           temperature: 0.0
         })
       });
 
       if (!res.ok) {
-        console.warn(`[safety integration] External safety API returned HTTP ${res.status}. Falling back to heuristic guardrail.`);
-        currentStatus = 'FALLBACK';
-        // If legitimate temple query, do not block devotee on external 429/500
-        return { safe: isLegitimate || true, mode: 'heuristic_fallback' };
+        const err = new Error(`Groq safety HTTP ${res.status}`);
+        err.status = res.status;
+        err.headers = res.headers;
+        const retryMs = parseRetryAfterMs(res);
+        if (retryMs != null) err.body = JSON.stringify({ retryDelay: `${Math.ceil(retryMs / 1000)}s` });
+        throw err;
       }
 
-      const data = await res.json();
-      const choice = data.choices?.[0]?.message;
-      const content = (choice?.content || '').trim();
-      const reasoning = (choice?.reasoning || '').trim();
-      const fullText = (content || reasoning).toUpperCase();
+      return await res.json();
+    }, { maxRetries: 1, baseDelayMs: 250 });
 
-      lastSuccessAt = new Date();
-      currentStatus = 'LIVE';
+    const choice = data.choices?.[0]?.message;
+    const content = (choice?.content || '').trim();
+    const reasoning = (choice?.reasoning || '').trim();
+    const fullText = (content || reasoning).toUpperCase();
 
-      if (fullText.startsWith('SAFE') || fullText.includes('REPLY SAFE') || fullText.includes('IS SAFE') || (content === '' && isLegitimate)) {
-        return { safe: true, mode: 'ai_classifier' };
-      } else if (fullText.startsWith('UNSAFE')) {
-        const cleanReason = content.replace(/^UNSAFE:?\s*/i, '').trim();
-        return {
-          safe: false,
-          reason: cleanReason || 'Mandir suraksha niyamon ke anusaar aapka anurodh sweekar nahi kiya ja sakta. Kripya pehle sign in karein.',
-          provider: 'safety_filter'
-        };
-      }
-
-      // If ambiguous, respect legitimate pattern match
-      return { safe: isLegitimate, mode: 'heuristic_resolved' };
+    if (fullText.startsWith('SAFE') || fullText.includes('REPLY SAFE') || fullText.includes('IS SAFE') || (content === '' && isLegitimate)) {
+      return { safe: true, mode: 'ai_classifier' };
+    }
+    if (fullText.startsWith('UNSAFE')) {
+      const cleanReason = content.replace(/^UNSAFE:?\s*/i, '').trim();
+      return {
+        safe: false,
+        reason: cleanReason || 'Mandir suraksha niyamon ke anusaar aapka anurodh sweekar nahi kiya ja sakta.',
+        provider: 'safety_filter',
+        mode: 'ai_classifier'
+      };
     }
 
-    // Default when no Groq key but Gemini key present: heuristic guardrail passed
-    lastSuccessAt = new Date();
-    currentStatus = 'LIVE';
-    return { safe: true, mode: 'heuristic' };
-
+    return { safe: true, mode: 'heuristic_resolved' };
   } catch (err) {
-    console.warn('[safety integration] External safety check exception:', err.message);
-    currentStatus = 'FALLBACK';
-    // Fall back to heuristic guardrail: legitimate temple queries allowed; injection was caught earlier
+    console.warn(`[safety integration] External safety fallback (${err.message}).`);
     return { safe: true, mode: 'heuristic_fallback' };
   }
 }

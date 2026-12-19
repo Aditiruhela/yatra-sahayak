@@ -42,6 +42,34 @@ function normalizePhone(phone, countryCode = '+91') {
  * WHY:
  * 15m access token minimizes impact if stolen; httpOnly flag prevents XSS JavaScript attacks.
  */
+function resolveCookieOptions(res) {
+  const isProd = env.NODE_ENV === 'production';
+  const req = res?.req;
+  const proto = req?.headers?.['x-forwarded-proto'] || (req?.secure ? 'https' : 'http');
+  const isHttps = Boolean(req?.secure || String(proto).toLowerCase().includes('https'));
+
+  let isCrossOrigin = false;
+  const originHeader = req?.headers?.origin;
+  const hostHeader = req?.headers?.['x-forwarded-host'] || req?.headers?.host;
+  if (originHeader && hostHeader) {
+    try {
+      isCrossOrigin = new URL(originHeader).host !== String(hostHeader).split(',')[0].trim();
+    } catch {
+      isCrossOrigin = false;
+    }
+  }
+
+  const sameSite = env.COOKIE_SAME_SITE || (isProd && isCrossOrigin && isHttps ? 'none' : 'lax');
+  const secure = sameSite === 'none' ? true : (isProd && isHttps);
+
+  return {
+    httpOnly: true,
+    secure,
+    sameSite,
+    path: '/'
+  };
+}
+
 function issueAuthTokens(user, res = null) {
   const role = user.role === 'visitor' ? 'pilgrim' : (user.role || 'pilgrim');
   const userIdStr = user._id ? user._id.toString() : (user.id || user.userId);
@@ -66,13 +94,7 @@ function issueAuthTokens(user, res = null) {
   );
 
   if (res && typeof res.cookie === 'function') {
-    const isProd = env.NODE_ENV === 'production';
-    const cookieBase = {
-      httpOnly: true,
-      secure: isProd,
-      sameSite: isProd ? 'none' : 'lax',
-      path: '/'
-    };
+    const cookieBase = resolveCookieOptions(res);
 
     res.cookie('accessToken', accessToken, {
       ...cookieBase,
@@ -90,13 +112,7 @@ function issueAuthTokens(user, res = null) {
 
 function clearAuthCookies(res) {
   if (res && typeof res.clearCookie === 'function') {
-    const isProd = env.NODE_ENV === 'production';
-    const cookieBase = {
-      httpOnly: true,
-      secure: isProd,
-      sameSite: isProd ? 'none' : 'lax',
-      path: '/'
-    };
+    const cookieBase = resolveCookieOptions(res);
     res.clearCookie('accessToken', cookieBase);
     res.clearCookie('refreshToken', cookieBase);
   }

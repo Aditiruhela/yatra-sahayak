@@ -12,6 +12,7 @@
 
 const { env } = require('../config/env');
 const WeatherCache = require('../models/WeatherCache');
+const { executeWithResilience, isProviderInCooldown, recordBreakerSkip } = require('../utils/llmResilience');
 
 const MATHURA_LAT = 27.4924;
 const MATHURA_LON = 77.6737;
@@ -72,23 +73,33 @@ async function fetchWeather() {
     console.warn('[weather integration] Mongo cache lookup error:', dbErr.message);
   }
 
-  // 2. Fetch from OpenWeather API
+  if (isProviderInCooldown('openweather')) {
+    recordBreakerSkip('openweather');
+    currentStatus = 'FALLBACK';
+    return {
+      status: 'FALLBACK',
+      source: 'cooldown_fallback',
+      multiplier: 1.0,
+      data: null
+    };
+  }
+
+  // 2. Fetch from OpenWeather API with bounded resilience
   try {
-    const url = `https://api.openweathermap.org/data/2.5/forecast?lat=${MATHURA_LAT}&lon=${MATHURA_LON}&appid=${key}&units=metric`;
-    const res = await fetch(url, { signal: AbortSignal.timeout(5000) });
+    const data = await executeWithResilience('openweather', async () => {
+      const url = `https://api.openweathermap.org/data/2.5/forecast?lat=${MATHURA_LAT}&lon=${MATHURA_LON}&appid=${key}&units=metric`;
+      const res = await fetch(url, { signal: AbortSignal.timeout(5000) });
 
-    if (!res.ok) {
-      console.warn(`[weather integration] OpenWeather responded with HTTP ${res.status}. Using fallback.`);
-      currentStatus = 'FALLBACK';
-      return {
-        status: 'FALLBACK',
-        source: 'fallback',
-        multiplier: 1.0,
-        data: null
-      };
-    }
+      if (!res.ok) {
+        const err = new Error(`OpenWeather HTTP ${res.status}`);
+        err.status = res.status;
+        err.headers = res.headers;
+        throw err;
+      }
 
-    const data = await res.json();
+      return await res.json();
+    }, { maxRetries: 1, baseDelayMs: 300 });
+
     lastSuccessAt = new Date();
     currentStatus = 'LIVE';
 
