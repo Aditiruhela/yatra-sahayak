@@ -41,6 +41,5 @@ The server starts and serves bookings, check-in, crowd estimates, and rule-based
 | `FIREBASE_API_KEY`, `FIREBASE_PROJECT_ID`, `FIREBASE_AUTH_DOMAIN`, `FIREBASE_STORAGE_BUCKET`, `FIREBASE_MESSAGING_SENDER_ID`, `FIREBASE_APP_ID` | `api.js`, `firebaseAuthService.js`, `emailService.js` | Optional Firebase Auth ID token verification and dynamic Web config endpoint (`/api/auth/firebase-config`). |
 | `GOOGLE_CLIENT_ID` | `googleAuthService.js` | Optional OAuth audience check for Google Sign-In ID tokens. |
 | `RESEND_API_KEY`, `BREVO_API_KEY`, `EMAIL_FROM`, `BREVO_SENDER_EMAIL` | `emailService.js` | Optional transactional email providers for verification/password reset links. |
-| `GITHUB_TOKEN` | `githubService.js` | Optional GitHub PAT increasing GitHub API rate limit from 60 to 5,000 req/hr for roadmap audits. |
 | `SMS_PROVIDER` | `smsService.js` | Leave blank to keep interim login (`familyCode` + `phone`) active without paid SMS gateways. |
 | `PRIVACY_RELEASE_WINDOW_MS` | `privacyService.js` | Differential privacy release cache window in ms (default `300000` / 5 min). |

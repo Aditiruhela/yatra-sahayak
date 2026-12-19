@@ -6,7 +6,6 @@ export default {
   nav: {
     home: 'Home',
     book: 'Book Darshan',
-    roadmap: 'Roadmap & Projects',
     guidelines: 'Guidelines',
     myBookings: 'My Bookings',
     help: 'Help',

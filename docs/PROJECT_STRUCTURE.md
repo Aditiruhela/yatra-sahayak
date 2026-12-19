@@ -12,13 +12,12 @@ yatra-sahayak/
 │   │   │   │   ├── booking/            # Calendar, slot picker, visitor form, review, QR modal
 │   │   │   │   ├── common/             # Buttons, modals, language selector, password banner
 │   │   │   │   ├── home/               # Hero carousel, feature strip, slots, crowd forecast
-│   │   │   │   ├── layout/             # Navbar, footer, page container, devotional background
-│   │   │   │   └── roadmap/            # Roadmap tasks, GitHub project submission & audit viewer
+│   │   │   │   └── layout/             # Navbar, footer, page container, devotional background
 │   │   │   ├── constants/              # Routes, API endpoint paths, supported Indian languages
 │   │   │   ├── data/                   # Static guidelines, FAQ help data, homepage content
 │   │   │   ├── hooks/                  # Authentication state and language persistence hooks
 │   │   │   ├── locales/                # Multilingual translations (22 Indian languages + English)
-│   │   │   ├── pages/                  # Home, Book, MyBookings, Checkin, Counter, Assistant, Insights, Login, Roadmap
+│   │   │   ├── pages/                  # Home, Book, MyBookings, Checkin, Counter, Assistant, Insights, Login
 │   │   │   ├── services/               # Backend REST API service layer (defaults to same-origin /api)
 │   │   │   ├── styles/                 # Centralized design tokens
 │   │   │   └── utils/                  # Formatters and form validation helpers
@@ -30,13 +29,13 @@ yatra-sahayak/
 │   └── server/                         # Node.js + Express REST API + Production Static Host
 │       ├── src/
 │       │   ├── config/                 # Zod env validation (`env.js`), MongoDB connector (`db.js`), Pino logger
-│       │   ├── controllers/            # Auth, Booking, Checkin, Counter, Calendar, Insights, Admin, Audit, Roadmap
+│       │   ├── controllers/            # Auth, Booking, Checkin, Counter, Calendar, Insights, Admin, Integrations
 │       │   ├── integrations/           # Resilient AI assistant (`assistant.js`), Groq safety (`safety.js`), Weather, Festivals
 │       │   ├── middleware/             # Rate-limit skip rules (`rateLimits.js`)
-│       │   ├── models/                 # User, Family, Slot, Festival, AuditLog, OtpVerification, WeatherCache, Roadmap/Audit models
+│       │   ├── models/                 # User, Family, Slot, Festival, AuditLog, OtpVerification, WeatherCache, Config
 │       │   ├── routes/                 # `/api/*` router definitions (`api.js`)
 │       │   ├── scripts/                # Idempotent seeding (`seedAdmin.js`, `setup-first-admin.js`), Firestore migration (`migrate.js`)
-│       │   ├── services/               # Slots engine, crowd prediction, QR HMAC, privacy, GitHub audit, email, SMS
+│       │   ├── services/               # Slots engine, crowd prediction, QR HMAC, privacy, fairness, email, SMS
 │       │   └── utils/                  # Date parser (`dateParser.js`), circuit breakers/TTL cache (`llmResilience.js`), index setup
 │       ├── tests/                      # Unit tests (`tests/unit/`) and end-to-end integration suites
 │       ├── .env                        # Single primary local backend configuration file (gitignored)

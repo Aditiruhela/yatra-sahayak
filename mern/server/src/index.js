@@ -26,7 +26,6 @@ const { connectDB } = require('./config/db');
 const { ensureUserIndexes } = require('./utils/migrateIndexes');
 const { seedDefaultUsers } = require('./controllers/authController');
 const { syncFestivals } = require('./services/panchangService');
-const { ensureSeedRoadmaps } = require('./controllers/roadmapController');
 const { shouldSkipLimiter } = require('./middleware/rateLimits');
 const apiRoutes = require('./routes/api');
 
@@ -136,9 +135,6 @@ async function startServer() {
     await connectDB();
     await ensureUserIndexes();
     await seedDefaultUsers();
-
-    // Ensure baseline learning roadmaps and project rubrics exist
-    await ensureSeedRoadmaps();
 
     // Sync external festival calendar in background so Render cold starts bind $PORT immediately
     syncFestivals().catch(syncErr => {

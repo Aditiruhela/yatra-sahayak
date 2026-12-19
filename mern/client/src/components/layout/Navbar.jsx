@@ -5,12 +5,9 @@ import LanguageSelector from '../common/LanguageSelector';
 import { TempleBrandIcon, MenuHamburgerIcon, CloseIcon } from '../common/Icons';
 
 function getNavLinks(role, navCopy) {
-  const roadmapLabel = navCopy.roadmap || 'Roadmap & Projects';
-
   if (role === ROLES.ADMIN) {
     return [
       { id: ROUTES.HOME, label: navCopy.home },
-      { id: ROUTES.ROADMAP, label: roadmapLabel },
       { id: ROUTES.INSIGHTS, label: navCopy.insights },
       { id: ROUTES.CHECKIN, label: navCopy.checkin },
       { id: ROUTES.COUNTER, label: navCopy.counter },
@@ -21,7 +18,6 @@ function getNavLinks(role, navCopy) {
   if (role === ROLES.STAFF) {
     return [
       { id: ROUTES.HOME, label: navCopy.home },
-      { id: ROUTES.ROADMAP, label: roadmapLabel },
       { id: ROUTES.CHECKIN, label: navCopy.checkin },
       { id: ROUTES.COUNTER, label: navCopy.counter },
       { id: ROUTES.BOOK, label: navCopy.book },
@@ -31,7 +27,6 @@ function getNavLinks(role, navCopy) {
 
   return [
     { id: ROUTES.HOME, label: navCopy.home },
-    { id: ROUTES.ROADMAP, label: roadmapLabel },
     { id: ROUTES.BOOK, label: navCopy.book },
     { id: ROUTES.GUIDELINES, label: navCopy.guidelines },
     { id: ROUTES.MY_BOOKINGS, label: navCopy.myBookings },

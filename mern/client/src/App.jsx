@@ -16,7 +16,6 @@ import MyBookingsPage from './pages/MyBookingsPage';
 import HelpPage from './pages/HelpPage';
 import AssistantPage from './pages/AssistantPage';
 import LoginPage from './pages/LoginPage';
-import RoadmapPage from './pages/RoadmapPage';
 
 // Lazy-load staff/admin operational pages so scanner libraries do not bloat devotee bundle
 const CheckinPage = lazy(() => import('./pages/CheckinPage'));
@@ -89,14 +88,6 @@ export default function App() {
         <FirstLoginPasswordBanner authUser={authUser} onPasswordUpdated={updateAuthUser} />
         {activePage === ROUTES.HOME && (
           <HomePage onNavigate={navigateTo} onBookWithDate={handleBookWithDate} />
-        )}
-
-        {activePage === ROUTES.ROADMAP && (
-          <RoadmapPage
-            authUser={authUser}
-            onNavigate={navigateTo}
-            onLoginClick={() => openLoginWithReturn(ROUTES.ROADMAP)}
-          />
         )}
 
         {activePage === ROUTES.BOOK && (

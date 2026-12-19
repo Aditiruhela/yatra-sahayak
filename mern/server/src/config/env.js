@@ -37,7 +37,6 @@ const envSchema = z.object({
   FIREBASE_MESSAGING_SENDER_ID: z.string().optional(),
   FIREBASE_APP_ID: z.string().optional(),
   GOOGLE_CLIENT_ID: z.string().optional(),
-  GITHUB_TOKEN: z.string().optional(),
   ADMIN_PASSWORD: z.string().optional(),
   STAFF_PASSWORD: z.string().optional(),
   STAFF_ENROLLMENT_CODE: z.string().optional(),

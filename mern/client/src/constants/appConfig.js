@@ -1,7 +1,6 @@
 export const ROUTES = Object.freeze({
   HOME: 'home',
   BOOK: 'book',
-  ROADMAP: 'roadmap',
   GUIDELINES: 'guidelines',
   MY_BOOKINGS: 'my-bookings',
   HELP: 'help',
@@ -42,13 +41,7 @@ export const API_ENDPOINTS = Object.freeze({
   INSIGHTS_FAIRNESS: '/insights/fairness',
   INSIGHTS_PRIVACY: '/insights/privacy',
   INSIGHTS_BOOKINGS: '/insights/bookings',
-  FESTIVALS_SYNC: '/festivals/sync',
-  ROADMAPS: '/roadmaps',
-  AUDIT_SUBMIT: '/audit/submit',
-  AUDIT_STATUS: '/audit/status',
-  AUDIT_HISTORY: '/audit/history',
-  AUDIT_REPORTS: '/audit/reports',
-  ADMIN_AUDIT_REPORTS: '/admin/audit-reports'
+  FESTIVALS_SYNC: '/festivals/sync'
 });
 
 export const SUPPORTED_LANGUAGES = Object.freeze([

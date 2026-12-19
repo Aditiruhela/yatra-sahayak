@@ -73,43 +73,6 @@ const {
 } = require('../controllers/adminController');
 const { handleChat } = require('../controllers/assistantController');
 const { syncFestivals } = require('../services/panchangService');
-const {
-  submitProject,
-  getLatestAuditStatus,
-  getAuditHistory,
-  getAuditDetails
-} = require('../controllers/auditController');
-const {
-  createReport,
-  getUserReports,
-  getAdminReports,
-  resolveReport
-} = require('../controllers/reportController');
-const {
-  getRoadmaps,
-  getRoadmapBySlug,
-  completeManualTask
-} = require('../controllers/roadmapController');
-const jwt = require('jsonwebtoken');
-const { env } = require('../config/env');
-
-// Optional auth middleware for public endpoints that enhance response if authenticated
-function optionalAuth(req, res, next) {
-  try {
-    let token = req.cookies?.accessToken;
-    if (!token && req.headers.authorization && req.headers.authorization.startsWith('Bearer ')) {
-      token = req.headers.authorization.split(' ')[1];
-    }
-    if (token) {
-      const decoded = jwt.verify(token, env.JWT_ACCESS_SECRET);
-      if (decoded.role === 'visitor') decoded.role = 'pilgrim';
-      req.user = decoded;
-    }
-  } catch {
-    // Ignore invalid/expired token for optional endpoints
-  }
-  next();
-}
 
 // ── Health Check ────────────────────────────────────────────────────────────
 router.get('/health', (req, res) =>
@@ -320,23 +283,6 @@ router.post('/internal/festival-sync', internalFestivalSync);
 
 // ── AI Assistant (public, rate-limited, grounded tools) ───────────────────────
 router.post('/chat', chatLimiter, handleChat);
-
-// ── Learning Roadmaps & Progress (Server-side Progression Enforced) ──────────
-router.get('/roadmaps', optionalAuth, getRoadmaps);
-router.get('/roadmaps/:slug', optionalAuth, getRoadmapBySlug);
-router.post('/roadmaps/:roadmapId/tasks/:taskId/complete', requireAuth(), completeManualTask);
-
-// ── Automated GitHub Project Audit System ───────────────────────────────────
-router.post('/audit/submit', requireAuth(), submitProject);
-router.get('/audit/status/:taskId', requireAuth(), getLatestAuditStatus);
-router.get('/audit/history/:taskId', requireAuth(), getAuditHistory);
-router.get('/audit/details/:auditId', requireAuth(), getAuditDetails);
-
-// ── Help / Review Issue Reports ─────────────────────────────────────────────
-router.post('/audit/reports', requireAuth(), createReport);
-router.get('/audit/reports', requireAuth(), getUserReports);
-router.get('/admin/audit-reports', requireAuth(['admin']), getAdminReports);
-router.post('/admin/audit-reports/:reportId/resolve', requireAuth(['admin']), resolveReport);
 
 module.exports = router;
 

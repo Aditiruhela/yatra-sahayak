@@ -6,7 +6,6 @@ export default {
   nav: {
     home: 'होम',
     book: 'दर्शन बुक करें',
-    roadmap: 'रोडमैप व प्रोजेक्ट्स',
     guidelines: 'दिशानिर्देश',
     myBookings: 'मेरी बुकिंग',
     help: 'सहायता',
