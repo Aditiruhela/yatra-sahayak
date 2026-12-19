@@ -24,7 +24,60 @@ const jwt = require('jsonwebtoken');
 const { env } = require('../config/env');
 const Family = require('../models/Family');
 const AuditLog = require('../models/AuditLog');
-const { getKolkataTime } = require('../services/slotsEngine');
+const {
+  getKolkataTime,
+  addDaysToDateStr,
+  resolveSlotDefById,
+  evaluateSlotLifecycle
+} = require('../services/slotsEngine');
+
+/**
+ * Resolve bookings matching targetDate OR active midnight spillover (00:00..06:59 IST)
+ * on the previous festival service date when staff scans without a visitDateOverride.
+ */
+function resolveGateBookingMatch(family, { targetDate, explicitDateRequested, bookingId, kolkata }) {
+  const bookings = Array.isArray(family?.bookings) ? family.bookings : [];
+
+  if (bookingId) {
+    const byId = bookings.find(b => b.bookingId === bookingId && b.status === 'confirmed');
+    if (byId) return { booking: byId, matchedDate: byId.visitDate };
+  }
+
+  const exactConfirmed = bookings.find(b => b.visitDate === targetDate && b.status === 'confirmed');
+  if (exactConfirmed) return { booking: exactConfirmed, matchedDate: targetDate };
+
+  // Midnight spillover handling: between 00:00 and 06:59 IST, check previous festival service date
+  if (!explicitDateRequested && kolkata.currentHour < 7) {
+    const prevServiceDate = addDaysToDateStr(kolkata.todayStr, -1);
+    const spillover = bookings.find(b => {
+      if (b.visitDate !== prevServiceDate || b.status !== 'confirmed') return false;
+      if (b.checkStatus === 'checked_in') return true; // Devotee already inside awaiting exit
+      const slotDef = resolveSlotDefById(b.visitDate, b.slotId);
+      if (!slotDef || slotDef.hour >= 7) return false;
+      const lifecycle = evaluateSlotLifecycle(b.visitDate, slotDef, kolkata);
+      return lifecycle.isMidnightSpillover && lifecycle.isEntryAllowed;
+    });
+    if (spillover) return { booking: spillover, matchedDate: prevServiceDate };
+  }
+
+  return { booking: null, matchedDate: targetDate };
+}
+
+function buildSlotLifecycleMeta(booking, kolkata) {
+  if (!booking?.visitDate || !booking?.slotId) return null;
+  const def = resolveSlotDefById(booking.visitDate, booking.slotId);
+  if (!def) return null;
+  const lifecycle = evaluateSlotLifecycle(booking.visitDate, def, kolkata);
+  return {
+    phase: lifecycle.phase,
+    isActiveVisit: lifecycle.isActiveVisit,
+    isExpired: lifecycle.isExpired,
+    isMidnightSpillover: lifecycle.isMidnightSpillover,
+    civilDate: lifecycle.civilDateStr,
+    startIsoIst: lifecycle.startIsoIst,
+    endIsoIst: lifecycle.endIsoIst
+  };
+}
 const { verifyQr, generateSignedQr } = require('../services/qrService');
 
 function parseIncomingCode(rawInput) {
@@ -88,17 +141,18 @@ async function checkinGate(req, res) {
       return res.status(404).json({ error: `Family code "${familyCode}" nahi mila.` });
     }
 
-    const { todayStr } = getKolkataTime();
+    const kolkata = getKolkataTime();
+    const { todayStr } = kolkata;
+    const explicitDateRequested = Boolean(req.body.visitDateOverride || verification.visitDate);
     const targetDate = req.body.visitDateOverride || verification.visitDate || todayStr;
 
-    // 2. Identify target booking for the visit date
-    let booking = null;
-    if (verification.bookingId) {
-      booking = family.bookings.find(b => b.bookingId === verification.bookingId && b.status === 'confirmed');
-    }
-    if (!booking) {
-      booking = family.bookings.find(b => b.visitDate === targetDate && b.status === 'confirmed');
-    }
+    // 2. Identify target booking (including active post-midnight festival spillover passes)
+    const { booking } = resolveGateBookingMatch(family, {
+      targetDate,
+      explicitDateRequested,
+      bookingId: verification.bookingId,
+      kolkata
+    });
 
     if (!booking) {
       return res.status(404).json({
@@ -520,9 +574,29 @@ async function lookupFamilyPass(req, res) {
       return res.status(404).json({ error: `Family code "${familyCode}" nahi mila.` });
     }
 
-    const { todayStr } = getKolkataTime();
+    const kolkata = getKolkataTime();
+    const { todayStr } = kolkata;
+    const explicitDateRequested = Boolean(visitDateOverride || verification.visitDate);
     const targetDate = visitDateOverride || verification.visitDate || todayStr;
-    const todayBookings = family.bookings.filter(b => b.visitDate === targetDate);
+    let resolvedTargetDate = targetDate;
+    let todayBookings = family.bookings.filter(b => b.visitDate === targetDate);
+
+    // After midnight (00:00..06:59 IST), also locate active midnight spillover passes from previous festival date
+    if (todayBookings.length === 0 && !explicitDateRequested && kolkata.currentHour < 7) {
+      const prevServiceDate = addDaysToDateStr(todayStr, -1);
+      const spilloverBookings = family.bookings.filter(b => {
+        if (b.visitDate !== prevServiceDate) return false;
+        const slotDef = resolveSlotDefById(b.visitDate, b.slotId);
+        if (!slotDef || slotDef.hour >= 7) return false;
+        if (b.checkStatus === 'checked_in') return true;
+        const lifecycle = evaluateSlotLifecycle(b.visitDate, slotDef, kolkata);
+        return lifecycle.isMidnightSpillover && !lifecycle.isExpired;
+      });
+      if (spilloverBookings.length > 0) {
+        todayBookings = spilloverBookings;
+        resolvedTargetDate = prevServiceDate;
+      }
+    }
 
     if (todayBookings.length === 0) {
       return res.status(404).json({
@@ -551,9 +625,10 @@ async function lookupFamilyPass(req, res) {
         status: b.status,
         checkStatus: b.checkStatus,
         checkInAt: b.checkInAt,
-        checkOutAt: b.checkOutAt
+        checkOutAt: b.checkOutAt,
+        slotLifecycle: buildSlotLifecycleMeta(b, kolkata)
       })),
-      targetDate
+      targetDate: resolvedTargetDate
     });
   } catch (err) {
     console.error('[lookupFamilyPass] Error:', err);

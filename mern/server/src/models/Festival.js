@@ -1,15 +1,41 @@
 /**
- * Festival.js — Mongoose model for festival dates.
+ * Festival.js — Unified Mongoose model for festival dates by year.
  *
- * WHY: Dedicated festival calendar store driving capacity and slot timing rules.
+ * WHY: Dedicated per-year festival calendar store driving crowd prediction tiers,
+ *      separately configurable extended darshan hours and special capacities,
+ *      and persistent Admin overrides protected from external sync overwrites.
  */
 
 const mongoose = require('mongoose');
 
+const FestivalEntrySchema = new mongoose.Schema(
+  {
+    date: { type: String, required: true }, // 'YYYY-MM-DD'
+    name: { type: String, default: 'Mandir Parv / Festival' },
+    crowdImpact: {
+      type: String,
+      enum: ['major', 'moderate', 'observance'],
+      default: 'observance'
+    },
+    extendedHours: { type: Boolean, default: false },
+    slotCapacity: { type: Number, default: null },
+    source: {
+      type: String,
+      enum: ['admin', 'api', 'verified_baseline', 'manual', 'migration'],
+      default: 'verified_baseline'
+    }
+  },
+  { _id: false }
+);
+
 const FestivalSchema = new mongoose.Schema({
   year: { type: Number, required: true },
-  dates: [{ type: String }], // 'YYYY-MM-DD'
+  dates: [{ type: String }], // Sorted unique calendar dates 'YYYY-MM-DD'
+  extendedDates: { type: [String], default: [] }, // Subset with extended 7 AM - 2 AM schedule
+  festivals: { type: [FestivalEntrySchema], default: [] },
+  excludedDates: { type: [String], default: [] }, // Admin-deleted dates preserved across syncs
   source: { type: String, default: 'manual' },
+  lastSyncedAt: { type: Date, default: null },
   updatedAt: { type: Date, default: Date.now }
 });
 

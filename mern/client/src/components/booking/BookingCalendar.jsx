@@ -3,12 +3,20 @@ import { availabilityService } from '../../services/availabilityService';
 import { formatIndianNumber } from '../../utils/formatters';
 import { useLanguage } from '../../hooks/useLanguage';
 import Loader from '../common/Loader';
+import StatusBadge from '../common/StatusBadge';
 
 const MONTHS = [
   'January', 'February', 'March', 'April', 'May', 'June',
   'July', 'August', 'September', 'October', 'November', 'December'
 ];
 const WEEKDAYS = ['Sun', 'Mon', 'Tue', 'Wed', 'Thu', 'Fri', 'Sat'];
+
+const DATA_STATUS_LABEL = {
+  live: 'Weather Forecast + Model Estimate',
+  cached: 'Cached Weather + Model Estimate',
+  estimated: 'Calendar Model Estimate',
+  incomplete: 'Incomplete Festival Estimate'
+};
 
 export default function BookingCalendar({ selectedDate, onSelectDate }) {
   const { copy } = useLanguage();
@@ -18,6 +26,7 @@ export default function BookingCalendar({ selectedDate, onSelectDate }) {
   const [currentMonth, setCurrentMonth] = useState(today.getMonth() + 1);
   const [calendarData, setCalendarData] = useState(null);
   const [loading, setLoading] = useState(false);
+  const [error, setError] = useState('');
 
   const isCurrentMonth =
     currentYear === today.getFullYear() && currentMonth === today.getMonth() + 1;
@@ -25,13 +34,17 @@ export default function BookingCalendar({ selectedDate, onSelectDate }) {
   useEffect(() => {
     let mounted = true;
     setLoading(true);
+    setError('');
     availabilityService
       .getMonthCalendar(currentYear, currentMonth)
       .then(data => {
         if (mounted) setCalendarData(data);
       })
-      .catch(() => {
-        if (mounted) setCalendarData(null);
+      .catch(err => {
+        if (mounted) {
+          setCalendarData(null);
+          setError(err.message || 'Unable to load calendar availability.');
+        }
       })
       .finally(() => {
         if (mounted) setLoading(false);
@@ -61,6 +74,7 @@ export default function BookingCalendar({ selectedDate, onSelectDate }) {
   };
 
   const firstDayOfWeek = new Date(currentYear, currentMonth - 1, 1).getDay();
+  const selectedDayInfo = (calendarData?.days || []).find(d => d.dateStr === selectedDate);
 
   return (
     <div>
@@ -87,6 +101,39 @@ export default function BookingCalendar({ selectedDate, onSelectDate }) {
           <span className="legend-box red" /> {calCopy.legendRush || 'Bhaari Bheed (>2.5x)'}
         </div>
       </div>
+
+      {calendarData?.dataCompletenessNote && (
+        <div
+          style={{
+            marginBottom: '10px',
+            padding: '7px 11px',
+            borderRadius: 'var(--radius-sm)',
+            background: calendarData.festivalDataStatus === 'incomplete' ? 'var(--amber-bg)' : 'var(--surface-muted)',
+            border: '1px solid var(--border)',
+            fontSize: '0.78rem',
+            color: 'var(--ink-soft)',
+            display: 'flex',
+            justifyContent: 'space-between',
+            alignItems: 'center',
+            gap: '8px',
+            flexWrap: 'wrap'
+          }}
+        >
+          <span>{calendarData.dataCompletenessNote}</span>
+          <StatusBadge
+            tone={calendarData.festivalDataStatus === 'incomplete' ? 'yellow' : 'green'}
+            label={
+              calendarData.festivalDataStatus === 'incomplete'
+                ? 'Incomplete Data'
+                : calendarData.weatherStatus === 'LIVE'
+                  ? 'Weather Live (5d IST)'
+                  : 'Verified Calendar'
+            }
+          />
+        </div>
+      )}
+
+      {error && <div className="error-banner">{error}</div>}
 
       {loading ? (
         <Loader message="Calendar load ho raha hai..." />
@@ -115,13 +162,21 @@ export default function BookingCalendar({ selectedDate, onSelectDate }) {
                 .filter(Boolean)
                 .join(' ');
 
+              const tooltipText = [
+                `${dayItem.dateStr}: ~${formatIndianNumber(dayItem.expectedCrowd)} devotees`,
+                dayItem.isFestival && dayItem.festivalName ? `Festival: ${dayItem.festivalName}` : null,
+                dayItem.reason ? `Reason: ${dayItem.reason}` : null
+              ]
+                .filter(Boolean)
+                .join(' | ');
+
               return (
                 <button
                   key={dayItem.dateStr}
                   type="button"
                   disabled={dayItem.isPast}
                   className={classList}
-                  title={`${dayItem.dateStr}: ~${formatIndianNumber(dayItem.expectedCrowd)} devotees${dayItem.isFestival ? ' (Festival Day)' : ''}`}
+                  title={tooltipText}
                   onClick={() => {
                     if (!dayItem.isPast) onSelectDate(dayItem.dateStr);
                   }}
@@ -131,6 +186,37 @@ export default function BookingCalendar({ selectedDate, onSelectDate }) {
               );
             })}
           </div>
+
+          {selectedDayInfo && (
+            <div
+              style={{
+                marginTop: '10px',
+                padding: '9px 12px',
+                borderRadius: 'var(--radius-sm)',
+                background: 'var(--surface-muted)',
+                border: '1px solid var(--border)',
+                fontSize: '0.82rem',
+                color: 'var(--ink-soft)',
+                display: 'flex',
+                justifyContent: 'space-between',
+                alignItems: 'center',
+                flexWrap: 'wrap',
+                gap: '8px'
+              }}
+            >
+              <div>
+                <strong style={{ color: 'var(--navy-900)' }}>{selectedDayInfo.dateStr}</strong>
+                {selectedDayInfo.festivalName ? ` · ${selectedDayInfo.festivalName}` : ''}
+                {selectedDayInfo.hasExtendedHours ? ' (Extended 7 AM – 2 AM)' : ''}
+                {` — ~${formatIndianNumber(selectedDayInfo.expectedCrowd)} estimated devotees`}
+                {selectedDayInfo.reason ? ` (${selectedDayInfo.reason})` : ''}
+              </div>
+              <StatusBadge
+                tone={selectedDayInfo.level}
+                label={DATA_STATUS_LABEL[selectedDayInfo.dataStatus] || 'Estimate'}
+              />
+            </div>
+          )}
         </>
       )}
     </div>

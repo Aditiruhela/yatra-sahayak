@@ -1,7 +1,9 @@
 const Family = require('../models/Family');
 const Slot = require('../models/Slot');
-const { getFestivalDates, getKolkataTime } = require('../services/slotsEngine');
-const { fetchWeatherForecast, getWeatherMultiplier, predictCrowdLevel, crowdToColor } = require('../services/crowdEngine');
+const festivalsIntegration = require('../integrations/festivals');
+const weatherIntegration = require('../integrations/weather');
+const { getFestivalDetailsMap, getKolkataTime } = require('../services/slotsEngine');
+const { predictCrowdDetails } = require('../services/crowdEngine');
 const { getFairnessReport } = require('../services/fairnessService');
 const { addLaplaceNoise, getTotalBookingsForDate } = require('../services/privacyService');
 
@@ -14,19 +16,42 @@ async function getCrowdInsight(req, res) {
   try {
     const { todayStr } = getKolkataTime();
     const dateStr = req.query.date_str || todayStr;
+    const targetYear = Number(String(dateStr).slice(0, 4)) || getKolkataTime().currentYear;
 
-    const festivalDates = await getFestivalDates();
-    const forecast = await fetchWeatherForecast();
-    const weatherMult = getWeatherMultiplier(dateStr, forecast);
+    await festivalsIntegration.ensureFestivalsForYears([targetYear]);
 
-    const expected = predictCrowdLevel(dateStr, festivalDates, weatherMult);
-    const level = crowdToColor(expected);
+    const [festSnap, weatherRes, daySlots] = await Promise.all([
+      getFestivalDetailsMap(),
+      weatherIntegration.fetch(),
+      Slot.find({ date: dateStr }).lean()
+    ]);
+
+    const bookedSeats = daySlots.reduce((s, d) => s + (d.bookedCount || 0) + (d.counterBookedCount || 0), 0);
+    const totalCapacity = daySlots.reduce((s, d) => s + (d.capacity || 0), 0);
+    const weatherAssessment = weatherIntegration.getWeatherAssessment(dateStr, weatherRes.data, weatherRes);
+
+    const prediction = predictCrowdDetails(dateStr, festSnap.dates, {
+      weatherAssessment,
+      bookedSeats,
+      totalCapacity,
+      festivalNamesByDate: festSnap.namesByDate,
+      festivalDetailsByDate: festSnap.detailsByDate,
+      festivalDataAvailable: festSnap.dates.some(d => d.startsWith(`${targetYear}-`))
+    });
 
     return res.json({
       date: dateStr,
-      expected_crowd: expected,
-      level,
-      weather_multiplier: weatherMult
+      expected_crowd: prediction.expectedCrowd,
+      is_estimate: true,
+      estimate_label: prediction.estimateLabel,
+      level: prediction.level,
+      crowd_impact: prediction.crowdImpact,
+      has_extended_hours: prediction.hasExtendedHours,
+      weather_multiplier: prediction.weatherMultiplier,
+      weather_source: prediction.weatherSource,
+      data_status: prediction.dataStatus,
+      festival_name: prediction.festivalName,
+      reason: prediction.reason
     });
   } catch (err) {
     return res.status(500).json({ error: err.message });

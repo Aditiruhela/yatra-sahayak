@@ -1,5 +1,24 @@
+/**
+ * crowdEngine.js — Deterministic Mathura Darshan Crowd Prediction Engine.
+ *
+ * Signals incorporated:
+ *  1. Day-of-week pattern (weekend & Friday lift vs mid-week baseline)
+ *  2. Verified Mathura festival tiering & proximity:
+ *       - 'major':      5.0x on day, +/-3d decay (2.5x, 1.8x, 1.4x)
+ *       - 'moderate':   1.85x on day, +/-1d mild decay (1.2x)
+ *       - 'observance': 1.18x on day, no multi-day surge spillover
+ *  3. Mathura weather forecast (live/cached within 5-day IST window; neutral 1.0x beyond)
+ *  4. Real slot booking occupancy when slots exist for the date
+ *  5. Historical same-weekday gate check-in turnout when sufficient sample data exists
+ *
+ * IMPORTANT: All numbers returned are model estimates (`isEstimate: true`), never live gate counts.
+ */
+
+const weatherIntegration = require('../integrations/weather');
+
 // DAY_MULTIPLIERS (JS Sunday=0 ... Saturday=6)
-const DAY_MULTIPLIERS = { 0: 1.04, 1: 1.00, 2: 0.95, 3: 0.98, 4: 0.99, 5: 0.96, 6: 1.08 };
+const DAY_MULTIPLIERS = { 0: 1.18, 1: 1.00, 2: 0.96, 3: 0.98, 4: 1.00, 5: 1.04, 6: 1.24 };
+const DAY_NAMES = ['Sunday', 'Monday', 'Tuesday', 'Wednesday', 'Thursday', 'Friday', 'Saturday'];
 
 const HOURLY_BUSYNESS = {
   0: [10, 20, 34, 47, 59, 67, 72, 71, 66, 61, 68, 76, 84, 88, 86, 71],
@@ -11,96 +30,220 @@ const HOURLY_BUSYNESS = {
   6: [5, 15, 28, 43, 57, 68, 74, 71, 64, 60, 64, 79, 91, 100, 96, 85]
 };
 
-const MATHURA_LAT = 27.4924;
-const MATHURA_LON = 77.6737;
-
-let weatherCache = { data: null, fetchedAt: 0 };
-const WEATHER_CACHE_TTL = 15 * 60 * 1000; // 15 mins
-
-async function fetchWeatherForecast(apiKey) {
-  const key = apiKey || process.env.OPENWEATHER_API_KEY;
-  if (!key) return null;
-
-  const now = Date.now();
-  if (weatherCache.data && (now - weatherCache.fetchedAt < WEATHER_CACHE_TTL)) {
-    return weatherCache.data;
-  }
-
-  try {
-    const url = `https://api.openweathermap.org/data/2.5/forecast?lat=${MATHURA_LAT}&lon=${MATHURA_LON}&appid=${key}&units=metric`;
-    const res = await fetch(url, { signal: AbortSignal.timeout(5000) });
-    if (!res.ok) {
-      console.warn(`[crowdEngine] Weather API responded with ${res.status}`);
-      return null;
-    }
-    const data = await res.json();
-    weatherCache = { data, fetchedAt: now };
-    return data;
-  } catch (err) {
-    console.warn('[crowdEngine] Weather API request failed, using neutral fallback (1.0):', err.message);
-    return null;
-  }
+async function fetchWeatherForecast() {
+  const res = await weatherIntegration.fetch();
+  return res.data || null;
 }
 
 function getWeatherMultiplier(dateStr, forecastData) {
-  if (!forecastData || !Array.isArray(forecastData.list)) {
-    return 1.0;
-  }
-
-  const rows = forecastData.list.filter(e => {
-    if (!e.dt_txt) return false;
-    const [d, t] = e.dt_txt.split(' ');
-    const h = parseInt(t.split(':')[0], 10);
-    return d === dateStr && ((h >= 6 && h <= 11) || (h >= 15 && h <= 21));
-  });
-
-  if (!rows.length) return 1.0;
-
-  const avgPop = rows.reduce((sum, e) => sum + (e.pop || 0), 0) / rows.length;
-  const avgTemp = rows.reduce((sum, e) => sum + (e.main?.temp || 25), 0) / rows.length;
-
-  let rainMult = 1.0;
-  if (avgPop > 0.7) {
-    rainMult = 0.65;
-  } else if (avgPop > 0.3) {
-    rainMult = 0.85;
-  }
-
-  const heatMult = avgTemp > 36 ? 0.9 : 1.0;
-  return Number((rainMult * heatMult).toFixed(2));
+  return weatherIntegration.getWeatherMultiplier(dateStr, forecastData);
 }
 
-function festivalMultiplier(dateStr, festivalDates = []) {
+function getDayOfWeekUtc(dateStr) {
+  const [y, m, d] = String(dateStr).split('-').map(Number);
+  return new Date(Date.UTC(y, m - 1, d, 12, 0, 0)).getUTCDay();
+}
+
+/**
+ * Resolve tier-aware festival impact & proximity without automatically treating every
+ * Panchang date or Ekadashi as a major red temple crowd event.
+ */
+function getFestivalProximity(dateStr, festivalDates = [], festivalDetailsByDate = null) {
+  if (!Array.isArray(festivalDates) || festivalDates.length === 0) {
+    return {
+      multiplier: 1.0,
+      minDaysAway: Infinity,
+      nearestFestivalDate: null,
+      isFestival: false,
+      crowdImpact: null,
+      influencingImpact: null
+    };
+  }
+
+  const getImpact = (d) => {
+    const meta = festivalDetailsByDate && festivalDetailsByDate[d];
+    return meta?.crowdImpact || 'major';
+  };
+
   if (festivalDates.includes(dateStr)) {
-    return 5.0; // Festival day itself
+    const impact = getImpact(dateStr);
+    const sameDayMult = impact === 'major' ? 5.0 : (impact === 'moderate' ? 1.85 : 1.18);
+    return {
+      multiplier: sameDayMult,
+      minDaysAway: 0,
+      nearestFestivalDate: dateStr,
+      isFestival: true,
+      crowdImpact: impact,
+      influencingImpact: impact
+    };
   }
 
-  if (!festivalDates.length) {
-    return 1.0;
-  }
-
-  const targetDate = new Date(dateStr + 'T00:00:00');
-  let minDaysAway = Infinity;
+  const targetMs = Date.parse(`${dateStr}T12:00:00Z`);
+  let bestMultiplier = 1.0;
+  let bestDaysAway = Infinity;
+  let bestFestivalDate = null;
+  let bestImpact = null;
 
   for (const fest of festivalDates) {
-    const fDate = new Date(fest + 'T00:00:00');
-    const diffDays = Math.round(Math.abs(targetDate - fDate) / (1000 * 60 * 60 * 24));
-    if (diffDays < minDaysAway) {
-      minDaysAway = diffDays;
+    if (!/^\d{4}-\d{2}-\d{2}$/.test(fest)) continue;
+    const fMs = Date.parse(`${fest}T12:00:00Z`);
+    const diffDays = Math.round(Math.abs(targetMs - fMs) / (1000 * 60 * 60 * 24));
+    const impact = getImpact(fest);
+
+    let mult = 1.0;
+    if (impact === 'major') {
+      if (diffDays === 1) mult = 2.5;
+      else if (diffDays === 2) mult = 1.8;
+      else if (diffDays === 3) mult = 1.4;
+    } else if (impact === 'moderate') {
+      if (diffDays === 1) mult = 1.2;
+    }
+    // 'observance' events carry 1.0x proximity multiplier (no multi-day rush spillover)
+
+    if (mult > bestMultiplier || (mult === bestMultiplier && diffDays < bestDaysAway)) {
+      bestMultiplier = mult;
+      bestDaysAway = diffDays;
+      bestFestivalDate = fest;
+      bestImpact = impact;
     }
   }
 
-  const decay = { 1: 2.5, 2: 1.8, 3: 1.3 };
-  return decay[minDaysAway] || 1.0;
+  return {
+    multiplier: bestMultiplier,
+    minDaysAway: bestDaysAway,
+    nearestFestivalDate: bestFestivalDate,
+    isFestival: false,
+    crowdImpact: null,
+    influencingImpact: bestImpact
+  };
+}
+
+function festivalMultiplier(dateStr, festivalDates = [], festivalDetailsByDate = null) {
+  return getFestivalProximity(dateStr, festivalDates, festivalDetailsByDate).multiplier;
+}
+
+function computeOccupancyMultiplier(bookedSeats = 0, totalCapacity = 0) {
+  if (!totalCapacity || totalCapacity <= 0 || !bookedSeats || bookedSeats <= 0) {
+    return { multiplier: 1.0, occupancyPct: 0 };
+  }
+  const ratio = Math.min(1, bookedSeats / totalCapacity);
+  const occupancyPct = Math.round(ratio * 100);
+  if (ratio >= 0.85) return { multiplier: 1.40, occupancyPct };
+  if (ratio >= 0.50) return { multiplier: 1.22, occupancyPct };
+  if (ratio >= 0.25) return { multiplier: 1.10, occupancyPct };
+  return { multiplier: 1.0, occupancyPct };
+}
+
+function computeHistoricalCheckinFactor(dow, historicalByDow = null) {
+  const entry = historicalByDow && historicalByDow[dow];
+  if (!entry || entry.sampleDays < 3 || entry.avgCheckedIn < 20) {
+    return { multiplier: 1.0, used: false, sampleDays: entry?.sampleDays || 0 };
+  }
+
+  const ratio = entry.avgCheckedIn / Math.max(1, entry.overallAvgCheckedIn || entry.avgCheckedIn);
+  const clamped = Math.max(0.85, Math.min(1.25, Number(ratio.toFixed(2))));
+  return { multiplier: clamped, used: Math.abs(clamped - 1.0) >= 0.02, sampleDays: entry.sampleDays };
+}
+
+function predictCrowdDetails(dateStr, festivalDates = [], options = {}) {
+  const {
+    weatherMult = 1.0,
+    weatherAssessment = null,
+    baseNormal = 50000,
+    bookedSeats = 0,
+    totalCapacity = 0,
+    historicalByDow = null,
+    festivalNamesByDate = {},
+    festivalDetailsByDate = null,
+    festivalDataAvailable = true
+  } = options;
+
+  const dow = getDayOfWeekUtc(dateStr);
+  const dayName = DAY_NAMES[dow];
+  const dayMult = DAY_MULTIPLIERS[dow] || 1.0;
+
+  const festProx = getFestivalProximity(dateStr, festivalDates, festivalDetailsByDate);
+  const festMult = festProx.multiplier;
+  const effectiveWeatherMult = weatherAssessment ? weatherAssessment.multiplier : (weatherMult || 1.0);
+  const occupancy = computeOccupancyMultiplier(bookedSeats, totalCapacity);
+  const historical = computeHistoricalCheckinFactor(dow, historicalByDow);
+
+  const expectedCrowd = Math.round(
+    baseNormal * dayMult * festMult * effectiveWeatherMult * occupancy.multiplier * historical.multiplier
+  );
+  const level = crowdToColor(expectedCrowd, baseNormal);
+
+  const reasons = [];
+  if (festProx.isFestival) {
+    const fName = festivalNamesByDate[dateStr] || festivalDetailsByDate?.[dateStr]?.name || 'Temple Festival';
+    const tierTag = festProx.crowdImpact ? `, ${festProx.crowdImpact}` : '';
+    reasons.push(`${fName} (${festMult}x${tierTag})`);
+  } else if (festProx.multiplier > 1.0 && festProx.minDaysAway <= 3 && festProx.nearestFestivalDate) {
+    const fName = festivalNamesByDate[festProx.nearestFestivalDate] || festivalDetailsByDate?.[festProx.nearestFestivalDate]?.name || 'Festival';
+    reasons.push(`Within ${festProx.minDaysAway}d of ${fName} (${festMult}x)`);
+  } else {
+    const isWeekend = dow === 0 || dow === 6;
+    reasons.push(`${isWeekend ? 'Weekend' : 'Weekday'} (${dayName}, ${dayMult}x)`);
+  }
+
+  if (occupancy.occupancyPct >= 25) {
+    reasons.push(`${occupancy.occupancyPct}% slots booked (${occupancy.multiplier}x)`);
+  }
+  if (historical.used) {
+    reasons.push(`historical gate trend (${historical.multiplier}x)`);
+  }
+  if (weatherAssessment) {
+    reasons.push(weatherAssessment.reason);
+  } else if (effectiveWeatherMult !== 1.0) {
+    reasons.push(`weather factor ${effectiveWeatherMult}x`);
+  }
+  if (!festivalDataAvailable) {
+    reasons.push('festival calendar incomplete for this year');
+  }
+
+  let dataStatus = 'estimated';
+  if (!festivalDataAvailable) {
+    dataStatus = 'incomplete';
+  } else if (weatherAssessment?.source === 'live') {
+    dataStatus = 'live';
+  } else if (weatherAssessment?.source === 'cache') {
+    dataStatus = 'cached';
+  }
+
+  const festMeta = festivalDetailsByDate?.[dateStr] || null;
+  const festivalName = festProx.isFestival
+    ? (festivalNamesByDate[dateStr] || festMeta?.name || 'Mandir Parv / Festival')
+    : null;
+
+  return {
+    expectedCrowd,
+    isEstimate: true,
+    estimateLabel: 'Model Estimate (not live gate census)',
+    level,
+    dayOfWeek: dow,
+    dayName,
+    isFestival: festProx.isFestival,
+    crowdImpact: festProx.crowdImpact,
+    hasExtendedHours: Boolean(festMeta?.extendedHours),
+    slotCapacity: festMeta?.slotCapacity || null,
+    festivalName,
+    occupancyPct: occupancy.occupancyPct,
+    weatherMultiplier: effectiveWeatherMult,
+    weatherSource: weatherAssessment?.source || 'neutral_estimate',
+    dataStatus,
+    multipliers: {
+      day: dayMult,
+      festival: festMult,
+      weather: effectiveWeatherMult,
+      occupancy: occupancy.multiplier,
+      historical: historical.multiplier
+    },
+    reason: `Estimated: ${reasons.join(' · ')}`
+  };
 }
 
 function predictCrowdLevel(dateStr, festivalDates = [], weatherMult = 1.0, baseNormal = 50000) {
-  const d = new Date(dateStr + 'T00:00:00');
-  const dow = d.getDay();
-  const dayMult = DAY_MULTIPLIERS[dow] || 1.0;
-  const festMult = festivalMultiplier(dateStr, festivalDates);
-  const expected = baseNormal * dayMult * festMult * (weatherMult || 1.0);
-  return Math.round(expected);
+  return predictCrowdDetails(dateStr, festivalDates, { weatherMult, baseNormal }).expectedCrowd;
 }
 
 function crowdToColor(expectedCrowd, normalBaseline = 50000) {
@@ -133,10 +276,13 @@ module.exports = {
   HOURLY_BUSYNESS,
   fetchWeatherForecast,
   getWeatherMultiplier,
+  getFestivalProximity,
   festivalMultiplier,
+  computeOccupancyMultiplier,
+  computeHistoricalCheckinFactor,
+  predictCrowdDetails,
   predictCrowdLevel,
   crowdToColor,
   getHourlyBusyness,
   busynessToColor
 };
-

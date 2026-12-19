@@ -5,6 +5,15 @@ import PageContainer from '../components/layout/PageContainer';
 import StatusBadge from '../components/common/StatusBadge';
 import Loader from '../components/common/Loader';
 
+function formatTimestamp(ts) {
+  if (!ts) return 'Never';
+  try {
+    return new Date(ts).toLocaleString('en-IN', { timeZone: 'Asia/Kolkata' });
+  } catch {
+    return String(ts);
+  }
+}
+
 export default function AdminInsightsPage() {
   const [selectedDate, setSelectedDate] = useState(getTodayLocalIso);
   const [crowdData, setCrowdData] = useState(null);
@@ -12,10 +21,28 @@ export default function AdminInsightsPage() {
   const [privacyData, setPrivacyData] = useState(null);
   const [bookingsData, setBookingsData] = useState(null);
   const [integrationsData, setIntegrationsData] = useState(null);
+  const [festivalYear, setFestivalYear] = useState(() => new Date().getFullYear());
+  const [festivalList, setFestivalList] = useState([]);
+  const [newFestDate, setNewFestDate] = useState('');
+  const [newFestName, setNewFestName] = useState('');
+  const [newFestImpact, setNewFestImpact] = useState('major');
+  const [newFestExtended, setNewFestExtended] = useState(false);
+  const [newFestCapacity, setNewFestCapacity] = useState('');
+  const [editingOldDate, setEditingOldDate] = useState(null);
   const [syncingFestivals, setSyncingFestivals] = useState(false);
+  const [savingFestival, setSavingFestival] = useState(false);
   const [syncMessage, setSyncMessage] = useState('');
   const [loading, setLoading] = useState(false);
   const [error, setError] = useState('');
+
+  const loadFestivalYear = useCallback(async (yr) => {
+    try {
+      const data = await insightsService.getFestivals(yr);
+      setFestivalList(data?.festivals || []);
+    } catch {
+      setFestivalList([]);
+    }
+  }, []);
 
   const loadAllInsights = useCallback(async (dateStr) => {
     setLoading(true);
@@ -50,17 +77,73 @@ export default function AdminInsightsPage() {
     loadAllInsights(selectedDate);
   }, [loadAllInsights, selectedDate]);
 
+  useEffect(() => {
+    loadFestivalYear(festivalYear);
+  }, [loadFestivalYear, festivalYear]);
+
   const handleSyncFestivals = async () => {
     setSyncingFestivals(true);
     setSyncMessage('');
     try {
-      const res = await insightsService.syncFestivals();
-      setSyncMessage(res.message || 'Festival calendar synced successfully.');
-      loadAllInsights(selectedDate);
+      const res = await insightsService.syncFestivals(festivalYear);
+      if (res.success) {
+        setSyncMessage(`Synced ${res.count || 0} festival dates for ${festivalYear}.`);
+      } else {
+        setSyncMessage(`Sync fallback (${res.errorType || res.status}): ${res.error || 'Preserved existing stored dates.'}`);
+      }
+      await Promise.all([loadAllInsights(selectedDate), loadFestivalYear(festivalYear)]);
     } catch (err) {
       setSyncMessage(`Sync error: ${err.message}`);
     } finally {
       setSyncingFestivals(false);
+    }
+  };
+
+  const handleSaveFestivalDate = async (e) => {
+    e.preventDefault();
+    if (!newFestDate) return;
+    setSavingFestival(true);
+    setSyncMessage('');
+    try {
+      const targetYear = Number(newFestDate.slice(0, 4)) || festivalYear;
+      const festOptions = {
+        crowdImpact: newFestImpact,
+        extendedHours: Boolean(newFestExtended),
+        slotCapacity: newFestCapacity ? Number(newFestCapacity) : null
+      };
+      if (editingOldDate) {
+        await insightsService.updateFestivalDate(editingOldDate, newFestDate, newFestName, targetYear, festOptions);
+        setSyncMessage(`Updated festival ${newFestDate}. Existing bookings were preserved.`);
+      } else {
+        await insightsService.addFestivalDate(newFestDate, newFestName, targetYear, festOptions);
+        setSyncMessage(`Added festival ${newFestDate}. Existing bookings were preserved.`);
+      }
+      setNewFestDate('');
+      setNewFestName('');
+      setNewFestImpact('major');
+      setNewFestExtended(false);
+      setNewFestCapacity('');
+      setEditingOldDate(null);
+      setFestivalYear(targetYear);
+      await Promise.all([loadFestivalYear(targetYear), loadAllInsights(selectedDate)]);
+    } catch (err) {
+      setSyncMessage(`Festival update error: ${err.message}`);
+    } finally {
+      setSavingFestival(false);
+    }
+  };
+
+  const handleRemoveFestivalDate = async (dateStr) => {
+    setSavingFestival(true);
+    setSyncMessage('');
+    try {
+      await insightsService.removeFestivalDate(dateStr, festivalYear);
+      setSyncMessage(`Removed festival ${dateStr}.`);
+      await Promise.all([loadFestivalYear(festivalYear), loadAllInsights(selectedDate)]);
+    } catch (err) {
+      setSyncMessage(`Remove error: ${err.message}`);
+    } finally {
+      setSavingFestival(false);
     }
   };
 
@@ -87,6 +170,9 @@ export default function AdminInsightsPage() {
     </form>
   );
 
+  const festHealth = integrationsData?.festivals;
+  const weatherHealth = integrationsData?.weather;
+
   return (
     <PageContainer
       title="Admin Insights Dashboard"
@@ -100,20 +186,27 @@ export default function AdminInsightsPage() {
       <section className={`hero ${crowdData?.level || 'green'}`}>
         <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'flex-start', flexWrap: 'wrap', gap: '12px' }}>
           <div>
-            <h2 style={{ margin: '0 0 8px', fontSize: '1.18rem' }}>Crowd Forecast (Anumanit Bheed)</h2>
+            <h2 style={{ margin: '0 0 8px', fontSize: '1.18rem' }}>Estimated Crowd Forecast (Model Projection Only)</h2>
             {crowdData ? (
               <div className="hero-body">
                 <p>
-                  Expected crowd: <strong>{formatIndianNumber(crowdData.expected_crowd)}</strong> devotees
+                  Estimated crowd: <strong>{formatIndianNumber(crowdData.expected_crowd)}</strong> devotees
+                  <span style={{ fontSize: '0.82rem', color: 'var(--ink-soft)', marginLeft: '6px' }}>(model estimate, not live gate census)</span>
+                  {crowdData.festival_name ? ` · ${crowdData.festival_name}` : ''}
                 </p>
                 <p style={{ marginTop: '6px' }}>
                   Crowd Level: <StatusBadge tone={crowdData.level} label={crowdData.level.toUpperCase()} />
                   {crowdData.weather_multiplier && (
                     <span style={{ fontSize: '0.85rem', color: 'var(--ink-soft)', marginLeft: '12px' }}>
-                      (Weather factor: {crowdData.weather_multiplier}x)
+                      (Weather: {crowdData.weather_multiplier}x · {crowdData.data_status || 'estimated'})
                     </span>
                   )}
                 </p>
+                {crowdData.reason && (
+                  <p style={{ marginTop: '6px', fontSize: '0.84rem', color: 'var(--ink-soft)' }}>
+                    Reason: {crowdData.reason}
+                  </p>
+                )}
               </div>
             ) : (
               <Loader message="Loading crowd prediction..." />
@@ -121,8 +214,8 @@ export default function AdminInsightsPage() {
           </div>
 
           <StatusBadge
-            tone={integrationsData?.weather?.status === 'LIVE' ? 'green' : 'yellow'}
-            label={integrationsData?.weather?.status === 'LIVE' ? 'OpenWeather LIVE' : 'Weather Fallback (1.0x)'}
+            tone={weatherHealth?.status === 'LIVE' ? 'green' : 'yellow'}
+            label={weatherHealth?.status === 'LIVE' ? 'OpenWeather LIVE' : 'Weather Fallback (1.0x)'}
           />
         </div>
       </section>
@@ -131,20 +224,49 @@ export default function AdminInsightsPage() {
         <section className="panel">
           <h2 style={{ margin: '0 0 12px', fontSize: '1.15rem' }}>Integrations Health Monitor</h2>
           {integrationsData ? (
-            <div className="insight-stat-grid">
-              {[
-                ['Weather API', integrationsData.weather?.status],
-                ['Festivals API', integrationsData.festivals?.status],
-                ['AI Assistant', integrationsData.assistant?.status],
-                ['AI Safety', integrationsData.safety?.status]
-              ].map(([name, status]) => (
-                <div key={name} className="insight-stat-tile">
-                  <div style={{ fontSize: '0.78rem', color: 'var(--ink-soft)' }}>{name}</div>
-                  <div style={{ fontWeight: 700, marginTop: '2px', color: status === 'LIVE' ? 'var(--green)' : 'var(--amber)' }}>
-                    {status || 'UNKNOWN'}
+            <div style={{ display: 'flex', flexDirection: 'column', gap: '12px' }}>
+              <div className="insight-stat-grid">
+                {[
+                  ['Weather API', weatherHealth?.status],
+                  ['Festivals API', festHealth?.status],
+                  ['AI Assistant', integrationsData.assistant?.status],
+                  ['AI Safety', integrationsData.safety?.status]
+                ].map(([name, status]) => (
+                  <div key={name} className="insight-stat-tile">
+                    <div style={{ fontSize: '0.78rem', color: 'var(--ink-soft)' }}>{name}</div>
+                    <div style={{ fontWeight: 700, marginTop: '2px', color: status === 'LIVE' ? 'var(--green)' : 'var(--amber)' }}>
+                      {status || 'UNKNOWN'}
+                    </div>
                   </div>
+                ))}
+              </div>
+
+              <div style={{ fontSize: '0.82rem', color: 'var(--ink-soft)', borderTop: '1px solid var(--border)', paddingTop: '10px', lineHeight: 1.55 }}>
+                <div>
+                  <strong>Festival Sync:</strong> Years: {(festHealth?.availableYears || []).join(', ') || 'None'} ·
+                  Total Dates: <strong>{festHealth?.totalFestivalDates ?? festHealth?.festivalCount ?? 0}</strong>
                 </div>
-              ))}
+                <div>
+                  <strong>Last Festival Sync:</strong> {formatTimestamp(festHealth?.lastSuccessAt)} ·
+                  <strong> Next Refresh:</strong> {formatTimestamp(festHealth?.nextScheduledRefresh)}
+                </div>
+                {festHealth?.errorType && festHealth.errorType !== 'NONE' && (
+                  <div style={{ color: 'var(--amber)' }}>
+                    <strong>Festival Error Status:</strong> {festHealth.errorType}
+                    {festHealth.errorMessage ? ` (${festHealth.errorMessage})` : ''}
+                  </div>
+                )}
+                <div style={{ marginTop: '4px' }}>
+                  <strong>Last Weather Sync:</strong> {formatTimestamp(weatherHealth?.lastSuccessAt)} ·
+                  <strong> Next Refresh:</strong> {formatTimestamp(weatherHealth?.nextScheduledRefresh)}
+                </div>
+                {weatherHealth?.errorType && weatherHealth.errorType !== 'NONE' && (
+                  <div style={{ color: 'var(--amber)' }}>
+                    <strong>Weather Error Status:</strong> {weatherHealth.errorType}
+                    {weatherHealth.errorMessage ? ` (${weatherHealth.errorMessage})` : ''}
+                  </div>
+                )}
+              </div>
             </div>
           ) : (
             <Loader message="Loading integrations..." />
@@ -152,13 +274,151 @@ export default function AdminInsightsPage() {
         </section>
 
         <section className="panel">
-          <h2 style={{ margin: '0 0 10px', fontSize: '1.15rem' }}>Festival Calendar Manager</h2>
-          <p style={{ fontSize: '0.88rem', color: 'var(--ink-soft)', margin: '0 0 14px' }}>
-            Sync upcoming temple festivals from Panchang provider. Festival days automatically expand slot capacity to 784 seats.
+          <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', flexWrap: 'wrap', gap: '8px', marginBottom: '10px' }}>
+            <h2 style={{ margin: 0, fontSize: '1.15rem' }}>Festival Calendar Manager</h2>
+            <select
+              aria-label="Festival year"
+              value={festivalYear}
+              onChange={e => setFestivalYear(Number(e.target.value))}
+              style={{ padding: '5px 10px', width: 'auto' }}
+            >
+              {[2026, 2027, 2028, 2029].map(yr => (
+                <option key={yr} value={yr}>{yr}</option>
+              ))}
+            </select>
+          </div>
+          <p style={{ fontSize: '0.84rem', color: 'var(--ink-soft)', margin: '0 0 12px' }}>
+            Sync or configure festival dates for {festivalYear}. Admin entries survive future external syncs; extended 2 AM hours & special capacities are configured separately.
           </p>
-          <button type="button" className="btn-secondary" disabled={syncingFestivals} onClick={handleSyncFestivals}>
-            {syncingFestivals ? 'Syncing...' : 'Sync Festival Calendar'}
-          </button>
+
+          <div style={{ display: 'flex', gap: '8px', flexWrap: 'wrap', marginBottom: '12px' }}>
+            <button type="button" className="btn-secondary" disabled={syncingFestivals} onClick={handleSyncFestivals}>
+              {syncingFestivals ? 'Syncing...' : `Sync ${festivalYear} Calendar`}
+            </button>
+          </div>
+
+          <form onSubmit={handleSaveFestivalDate} style={{ display: 'flex', flexDirection: 'column', gap: '8px', marginBottom: '12px' }}>
+            <div style={{ display: 'flex', gap: '8px', flexWrap: 'wrap' }}>
+              <input
+                type="date"
+                value={newFestDate}
+                onChange={e => setNewFestDate(e.target.value)}
+                required
+                style={{ padding: '6px 10px', width: 'auto' }}
+              />
+              <input
+                type="text"
+                placeholder="Festival name (e.g. Janmashtami)"
+                value={newFestName}
+                onChange={e => setNewFestName(e.target.value)}
+                style={{ flex: 1, minWidth: '150px', padding: '6px 10px' }}
+              />
+            </div>
+            <div style={{ display: 'flex', gap: '10px', flexWrap: 'wrap', alignItems: 'center', fontSize: '0.82rem' }}>
+              <select
+                aria-label="Crowd impact tier"
+                value={newFestImpact}
+                onChange={e => setNewFestImpact(e.target.value)}
+                style={{ padding: '5px 8px', width: 'auto' }}
+              >
+                <option value="major">Major Rush (5x)</option>
+                <option value="moderate">Moderate Parv (1.85x)</option>
+                <option value="observance">General Observance (1.18x)</option>
+              </select>
+              <label style={{ display: 'flex', alignItems: 'center', gap: '5px', margin: 0, cursor: 'pointer' }}>
+                <input
+                  type="checkbox"
+                  checked={newFestExtended}
+                  onChange={e => setNewFestExtended(e.target.checked)}
+                />
+                Extended Hours (7 AM – 2 AM)
+              </label>
+              <input
+                type="number"
+                min="100"
+                max="3000"
+                placeholder={newFestExtended ? 'Cap (default 784)' : 'Cap (default 370)'}
+                value={newFestCapacity}
+                onChange={e => setNewFestCapacity(e.target.value)}
+                style={{ padding: '5px 8px', width: '140px' }}
+              />
+              <button type="submit" className="primary" style={{ width: 'auto', padding: '7px 14px' }} disabled={savingFestival}>
+                {editingOldDate ? 'Update Date' : 'Add Date'}
+              </button>
+              {editingOldDate && (
+                <button
+                  type="button"
+                  className="btn-secondary"
+                  onClick={() => {
+                    setEditingOldDate(null);
+                    setNewFestDate('');
+                    setNewFestName('');
+                    setNewFestImpact('major');
+                    setNewFestExtended(false);
+                    setNewFestCapacity('');
+                  }}
+                >
+                  Cancel
+                </button>
+              )}
+            </div>
+          </form>
+
+          <div style={{ maxHeight: '160px', overflowY: 'auto', fontSize: '0.82rem', borderTop: '1px solid var(--border)', paddingTop: '8px' }}>
+            {festivalList.length === 0 ? (
+              <p style={{ color: 'var(--ink-soft)', margin: 0 }}>No festival dates stored for {festivalYear}.</p>
+            ) : (
+              festivalList.map(item => (
+                <div
+                  key={item.date}
+                  style={{
+                    display: 'flex',
+                    justifyContent: 'space-between',
+                    alignItems: 'center',
+                    padding: '4px 0',
+                    borderBottom: '1px solid var(--border-subtle)',
+                    gap: '8px'
+                  }}
+                >
+                  <span>
+                    <strong>{item.date}</strong> — {item.name}{' '}
+                    <span style={{ color: 'var(--ink-soft)', fontSize: '0.75rem' }}>
+                      [{item.crowdImpact || 'observance'}
+                      {item.extendedHours ? ' · 7AM-2AM' : ''}
+                      {item.slotCapacity ? ` · ${item.slotCapacity}/hr` : ''}
+                      {item.source === 'admin' ? ' · Admin' : ''}]
+                    </span>
+                  </span>
+                  <span style={{ display: 'flex', gap: '6px' }}>
+                    <button
+                      type="button"
+                      className="btn-secondary"
+                      style={{ padding: '2px 8px', fontSize: '0.75rem' }}
+                      onClick={() => {
+                        setEditingOldDate(item.date);
+                        setNewFestDate(item.date);
+                        setNewFestName(item.name || '');
+                        setNewFestImpact(item.crowdImpact || 'major');
+                        setNewFestExtended(Boolean(item.extendedHours));
+                        setNewFestCapacity(item.slotCapacity ? String(item.slotCapacity) : '');
+                      }}
+                    >
+                      Edit
+                    </button>
+                    <button
+                      type="button"
+                      className="btn-secondary"
+                      style={{ padding: '2px 8px', fontSize: '0.75rem' }}
+                      disabled={savingFestival}
+                      onClick={() => handleRemoveFestivalDate(item.date)}
+                    >
+                      Remove
+                    </button>
+                  </span>
+                </div>
+              ))
+            )}
+          </div>
         </section>
       </div>
 

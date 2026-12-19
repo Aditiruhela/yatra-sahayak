@@ -9,15 +9,22 @@
 
 const Slot = require('../models/Slot');
 const Family = require('../models/Family');
-const { getSlotDefinitions, getFestivalDates, getKolkataTime, isSlotPast, fmtHour } = require('./slotsEngine');
 const {
-  predictCrowdLevel,
+  getSlotDefinitions,
+  getFestivalDetailsMap,
+  getKolkataTime,
+  evaluateSlotLifecycle,
+  isDateFullyPast,
+  fmtHour
+} = require('./slotsEngine');
+const {
+  predictCrowdDetails,
   crowdToColor,
   DAY_MULTIPLIERS,
   HOURLY_BUSYNESS,
-  festivalMultiplier,
-  getWeatherMultiplier
+  festivalMultiplier
 } = require('./crowdEngine');
+const { resolveEffectiveSlotLimits } = require('../controllers/bookingController');
 const weatherIntegration = require('../integrations/weather');
 const { KNOWN_FESTIVALS_2026, isValidYMD, addDaysToKolkata } = require('../utils/dateParser');
 
@@ -61,7 +68,7 @@ async function getWeatherTool({ date }) {
       };
     }
 
-    const dayRows = forecastData.list.filter(e => e.dt_txt && e.dt_txt.split(' ')[0] === targetDate);
+    const dayRows = weatherIntegration.getForecastRowsForKolkataDate(forecastData, targetDate);
 
     if (dayRows.length === 0) {
       return {
@@ -113,9 +120,14 @@ async function getFestivalInfoTool({ date } = {}) {
     return { date: targetDate, isInvalidDate: true, error: 'Invalid calendar date.' };
   }
 
-  const festivalDates = await getFestivalDates();
+  const festivalsIntegration = require('../integrations/festivals');
+  const y = Number(targetDate.slice(0, 4));
+  await festivalsIntegration.ensureFestivalsForYears([y, y + 1]);
+  const { getFestivalDetailsMap: getFestMap } = require('./slotsEngine');
+  const { dates: festivalDates, extendedDates, namesByDate, detailsByDate } = await getFestMap();
   const isFestival = festivalDates.includes(targetDate);
-  const festName = DATE_TO_FESTIVAL_NAME[targetDate] || (isFestival ? 'Vishesh Mandir Parv' : null);
+  const hasExtendedHours = extendedDates.includes(targetDate);
+  const festName = namesByDate[targetDate] || DATE_TO_FESTIVAL_NAME[targetDate] || (isFestival ? 'Vishesh Mandir Parv' : null);
 
   const upcomingDates = Array.from(new Set(festivalDates))
     .filter(d => isValidYMD(d) && d >= todayStr)
@@ -123,7 +135,9 @@ async function getFestivalInfoTool({ date } = {}) {
 
   const upcomingFestivals = upcomingDates.slice(0, 8).map(d => ({
     date: d,
-    name: DATE_TO_FESTIVAL_NAME[d] || 'Temple Festival / Parv'
+    name: namesByDate[d] || DATE_TO_FESTIVAL_NAME[d] || 'Temple Festival / Parv',
+    crowdImpact: detailsByDate[d]?.crowdImpact || 'observance',
+    extendedHours: Boolean(detailsByDate[d]?.extendedHours)
   }));
 
   const targetTime = new Date(targetDate + 'T00:00:00').getTime();
@@ -140,21 +154,25 @@ async function getFestivalInfoTool({ date } = {}) {
     }
   }
 
-  const mult = festivalMultiplier(targetDate, festivalDates);
+  const mult = festivalMultiplier(targetDate, festivalDates, detailsByDate);
 
   return {
     date: targetDate,
     isFestival,
+    hasExtendedHours,
+    crowdImpact: detailsByDate[targetDate]?.crowdImpact || null,
     festivalName: festName,
     nextFestival: upcomingFestivals[0] || null,
     upcomingFestivals,
     nearestFestivalDate: nearestDate,
-    nearestFestivalName: nearestDate ? (DATE_TO_FESTIVAL_NAME[nearestDate] || 'Tyohar/Parv') : null,
+    nearestFestivalName: nearestDate ? (namesByDate[nearestDate] || DATE_TO_FESTIVAL_NAME[nearestDate] || 'Tyohar/Parv') : null,
     proximityDays: minDaysAway === Infinity ? null : minDaysAway,
     applicableMultiplier: mult,
-    scheduleNote: isFestival
-      ? 'Special festival schedule: Mandir darshan runs 7:00 AM to 2:00 AM (19 slots).'
-      : 'Normal daily darshan schedule.'
+    scheduleNote: hasExtendedHours
+      ? 'Special extended festival schedule: Mandir darshan runs 7:00 AM to 2:00 AM (19 slots).'
+      : (isFestival
+        ? 'Festival calendar date (normal seasonal darshan hours unless extended hours configured).'
+        : 'Normal daily darshan schedule.')
   };
 }
 
@@ -174,9 +192,13 @@ async function getSlotStatusTool({ date, visitorCount = 1, timeOfDay = null, spe
   }
 
   const requestedGroup = Math.max(1, parseInt(visitorCount, 10) || 1);
-  const festivalDates = await getFestivalDates();
+  const festivalsIntegration = require('../integrations/festivals');
+  await festivalsIntegration.ensureFestivalsForYears([Number(targetDate.slice(0, 4))]);
+  const { dates: festivalDates, extendedDates, detailsByDate } = await getFestivalDetailsMap();
   const isFestival = festivalDates.includes(targetDate);
-  const slotDefs = getSlotDefinitions(targetDate, isFestival);
+  const hasExtendedHours = extendedDates.includes(targetDate);
+  const customCapacity = detailsByDate[targetDate]?.slotCapacity || null;
+  const slotDefs = getSlotDefinitions(targetDate, hasExtendedHours, customCapacity);
 
   const slotDocs = await Slot.find({ date: targetDate });
   const docMap = {};
@@ -184,18 +206,20 @@ async function getSlotStatusTool({ date, visitorCount = 1, timeOfDay = null, spe
     docMap[doc.slotCode || doc.slotId] = doc;
   }
 
-  const isPastDate = targetDate < kolkata.todayStr;
+  const isPastDate = isDateFullyPast(targetDate, hasExtendedHours, kolkata);
   let totalRemainingSeats = 0;
   let availableSlotsCount = 0;
 
   const slotDetails = slotDefs.map(def => {
     const doc = docMap[def.slotCode];
     const booked = doc ? doc.bookedCount : 0;
-    const onlineLimit = Math.floor(def.capacity * 0.65);
-    const isPast = isPastDate || isSlotPast(targetDate, def, kolkata);
-    const available = isPast ? 0 : Math.max(0, onlineLimit - booked);
-    const fitsGroup = !isPast && available >= requestedGroup;
-    const isFull = available === 0;
+    const { effectiveCapacity, effectiveOnlineLimit } = resolveEffectiveSlotLimits(def, doc);
+    const lifecycle = evaluateSlotLifecycle(targetDate, def, kolkata);
+    const isPast = isPastDate || lifecycle.isExpired;
+    const isBookingClosed = isPastDate || lifecycle.isOnlineBookingClosed;
+    const available = isBookingClosed ? 0 : Math.max(0, effectiveOnlineLimit - booked);
+    const fitsGroup = !isBookingClosed && available >= requestedGroup;
+    const isFull = !isBookingClosed && available === 0;
 
     if (available > 0) {
       totalRemainingSeats += available;
@@ -208,14 +232,18 @@ async function getSlotStatusTool({ date, visitorCount = 1, timeOfDay = null, spe
       hour: def.hour,
       startTime: def.startTime || (def.hour != null ? `${String(def.hour).padStart(2, '0')}:00` : null),
       endTime: def.endTime || (def.hour != null ? `${String((def.hour + 1) % 24).padStart(2, '0')}:00` : null),
-      capacity: def.capacity,
-      onlineLimit,
+      capacity: effectiveCapacity,
+      onlineLimit: effectiveOnlineLimit,
       bookedCount: booked,
       seatsRemaining: available,
       fitsGroup,
       isFull,
       isPast,
-      status: isPast ? 'closed' : (isFull ? 'full' : 'available')
+      isActiveVisit: lifecycle.isActiveVisit,
+      isBookingClosed,
+      phase: lifecycle.phase,
+      civilDate: lifecycle.civilDateStr,
+      status: isBookingClosed ? (lifecycle.isActiveVisit ? 'active' : 'closed') : (isFull ? 'full' : 'available')
     };
   });
 
@@ -236,8 +264,9 @@ async function getSlotStatusTool({ date, visitorCount = 1, timeOfDay = null, spe
     // If whole day has no fitting slot, check tomorrow
     if (nearestAlternatives.length === 0) {
       const nextDate = addDaysToKolkata(targetDate, 1);
-      const nextIsFest = festivalDates.includes(nextDate);
-      const nextDefs = getSlotDefinitions(nextDate, nextIsFest);
+      const nextExtended = extendedDates.includes(nextDate);
+      const nextCap = detailsByDate[nextDate]?.slotCapacity || null;
+      const nextDefs = getSlotDefinitions(nextDate, nextExtended, nextCap);
       const nextDocs = await Slot.find({ date: nextDate });
       const nextDocMap = {};
       for (const doc of nextDocs) nextDocMap[doc.slotCode || doc.slotId] = doc;
@@ -245,7 +274,8 @@ async function getSlotStatusTool({ date, visitorCount = 1, timeOfDay = null, spe
       nearestAlternatives = nextDefs
         .map(d => {
           const doc = nextDocMap[d.slotCode];
-          const avail = Math.max(0, Math.floor(d.capacity * 0.65) - (doc ? doc.bookedCount : 0));
+          const { effectiveOnlineLimit } = resolveEffectiveSlotLimits(d, doc);
+          const avail = Math.max(0, effectiveOnlineLimit - (doc ? doc.bookedCount : 0));
           return { date: nextDate, label: d.label, hour: d.hour, seatsRemaining: avail };
         })
         .filter(s => s.seatsRemaining >= requestedGroup && matchesTimePreference(s, timeOfDay))
@@ -257,6 +287,7 @@ async function getSlotStatusTool({ date, visitorCount = 1, timeOfDay = null, spe
   return {
     date: targetDate,
     isFestival,
+    hasExtendedHours,
     visitorCount: requestedGroup,
     timeOfDay: timeOfDay || null,
     totalSlots: slotDefs.length,
@@ -279,18 +310,21 @@ async function getCrowdPredictionTool({ date }) {
     return { date: targetDate, isInvalidDate: true, error: 'Invalid calendar date.' };
   }
 
-  const festivalDates = await getFestivalDates();
+  const festivalsIntegration = require('../integrations/festivals');
+  await festivalsIntegration.ensureFestivalsForYears([Number(targetDate.slice(0, 4))]);
+  const { dates: festivalDates, namesByDate, detailsByDate } = await getFestivalDetailsMap();
   const weatherRes = await weatherIntegration.fetch();
-  const weatherMult = getWeatherMultiplier(targetDate, weatherRes.data);
+  const weatherAssessment = weatherIntegration.getWeatherAssessment(targetDate, weatherRes.data, weatherRes);
 
-  const targetObj = new Date(targetDate + 'T00:00:00');
-  const dow = targetObj.getDay();
-  const dayNames = ['Sunday', 'Monday', 'Tuesday', 'Wednesday', 'Thursday', 'Friday', 'Saturday'];
-  const dayMult = DAY_MULTIPLIERS[dow] || 1.0;
-  const festMult = festivalMultiplier(targetDate, festivalDates);
+  const prediction = predictCrowdDetails(targetDate, festivalDates, {
+    weatherAssessment,
+    festivalNamesByDate: namesByDate,
+    festivalDetailsByDate: detailsByDate,
+    festivalDataAvailable: festivalDates.some(d => d.startsWith(`${targetDate.slice(0, 4)}-`))
+  });
 
-  const baseNormal = 50000;
-  const expected = predictCrowdLevel(targetDate, festivalDates, weatherMult, baseNormal);
+  const dow = prediction.dayOfWeek;
+  const expected = prediction.expectedCrowd;
   const color = crowdToColor(expected);
 
   let category = 'shanti';
@@ -319,13 +353,17 @@ async function getCrowdPredictionTool({ date }) {
 
   return {
     date: targetDate,
-    baseNormal,
+    baseNormal: 50000,
     dayOfWeek: dow,
-    dayName: dayNames[dow],
-    dayMultiplier: dayMult,
-    festivalMultiplier: festMult,
-    weatherMultiplier: weatherMult,
+    dayName: prediction.dayName,
+    dayMultiplier: DAY_MULTIPLIERS[dow] || 1.0,
+    festivalMultiplier: prediction.multipliers.festival,
+    weatherMultiplier: prediction.weatherMultiplier,
     expectedCrowd: expected,
+    isEstimate: true,
+    estimateLabel: prediction.estimateLabel,
+    dataStatus: prediction.dataStatus,
+    reason: prediction.reason,
     crowdCategory: category,
     displayLevel,
     trafficLevel: color || category,
@@ -347,13 +385,16 @@ async function getTempleTimingsTool({ date }) {
     return { date: targetDate, isInvalidDate: true, error: 'Invalid calendar date.' };
   }
 
-  const festivalDates = await getFestivalDates();
+  const festivalsIntegration = require('../integrations/festivals');
+  await festivalsIntegration.ensureFestivalsForYears([Number(targetDate.slice(0, 4))]);
+  const { dates: festivalDates, extendedDates } = await getFestivalDetailsMap();
   const isFestival = festivalDates.includes(targetDate);
+  const hasExtendedHours = extendedDates.includes(targetDate);
   const month = parseInt(targetDate.split('-')[1], 10);
   const isSummer = (month >= 4 && month <= 9);
 
   const morningDarshan = '05:30 AM – 12:00 PM';
-  const eveningDarshan = isFestival
+  const eveningDarshan = hasExtendedHours
     ? '07:00 AM – 02:00 AM (Extended Festival Darshan)'
     : (isSummer ? '04:00 PM – 09:30 PM (Summer Schedule)' : '03:00 PM – 08:30 PM (Winter Schedule)');
 
@@ -361,6 +402,7 @@ async function getTempleTimingsTool({ date }) {
     temple: 'Shri Krishna Janmabhoomi, Mathura Dham',
     date: targetDate,
     isFestival,
+    hasExtendedHours,
     morningDarshan,
     eveningDarshan,
     darshanSchedule: {

@@ -20,10 +20,12 @@
 const Slot = require('../models/Slot');
 const Family = require('../models/Family');
 const AuditLog = require('../models/AuditLog');
+const festivalsIntegration = require('../integrations/festivals');
 const {
   getSlotDefinitions,
-  getFestivalDates,
-  isSlotPast,
+  getFestivalDetailsMap,
+  evaluateSlotLifecycle,
+  isDateFullyPast,
   getKolkataTime
 } = require('../services/slotsEngine');
 
@@ -77,7 +79,55 @@ async function ensureSlotDocument(dateStr, slotDef) {
   } catch (err) {
     if (err.code !== 11000) throw err;
   }
-  return await Slot.findOne({ date: dateStr, slotCode });
+
+  const doc = await Slot.findOne({ date: dateStr, slotCode });
+  if (doc && doc.capacity !== slotDef.capacity) {
+    const newOnlineCap = slotDef.onlineCapacity || slotDef.onlineLimit;
+    const newCounterCap = slotDef.counterCapacity;
+    const booked = doc.bookedCount || 0;
+    const counterBooked = doc.counterBookedCount || 0;
+
+    // Only adjust configured capacity if existing confirmed bookings remain safely within quota
+    if (booked <= newOnlineCap && counterBooked <= newCounterCap) {
+      await Slot.updateOne(
+        { _id: doc._id },
+        {
+          $set: {
+            capacity: slotDef.capacity,
+            onlineCapacity: newOnlineCap,
+            counterCapacity: newCounterCap,
+            isFestival: slotDef.isFestival,
+            updatedAt: new Date()
+          }
+        }
+      );
+      return Slot.findById(doc._id);
+    }
+  }
+  return doc;
+}
+
+/**
+ * Resolve effective capacities for a slot without under-cutting already confirmed bookings.
+ */
+function resolveEffectiveSlotLimits(slotDef, existingDoc = null) {
+  const targetCap = slotDef.capacity;
+  const existingCap = existingDoc?.capacity || 0;
+  const existingBooked = existingDoc?.bookedCount || 0;
+  const existingCounterBooked = existingDoc?.counterBookedCount || 0;
+
+  const targetOnline = Math.floor(targetCap * 0.65);
+  const targetCounter = targetCap - targetOnline;
+
+  const preserveLegacyCap =
+    existingCap > targetCap &&
+    (existingBooked > targetOnline || existingCounterBooked > targetCounter);
+
+  const effectiveCapacity = preserveLegacyCap ? existingCap : targetCap;
+  const effectiveOnlineLimit = Math.floor(effectiveCapacity * 0.65);
+  const effectiveCounterLimit = effectiveCapacity - effectiveOnlineLimit;
+
+  return { effectiveCapacity, effectiveOnlineLimit, effectiveCounterLimit };
 }
 
 /**
@@ -92,9 +142,12 @@ async function getSlots(req, res) {
     }
 
     const kolkata = getKolkataTime();
-    const festDates = await getFestivalDates();
+    await festivalsIntegration.ensureFestivalsForYears([Number(date.slice(0, 4))]);
+    const { dates: festDates, extendedDates, namesByDate, detailsByDate } = await getFestivalDetailsMap();
     const isFestival = festDates.includes(date);
-    const defs = getSlotDefinitions(date, isFestival);
+    const hasExtendedHours = extendedDates.includes(date);
+    const customCapacity = detailsByDate[date]?.slotCapacity || null;
+    const defs = getSlotDefinitions(date, hasExtendedHours, customCapacity);
 
     const existingSlots = await Slot.find({ date });
     const slotMap = new Map();
@@ -102,35 +155,61 @@ async function getSlots(req, res) {
       slotMap.set(s.slotCode || s.slotId, s);
     }
 
-    const isPastDate = date < kolkata.todayStr;
+    const isPastDate = isDateFullyPast(date, hasExtendedHours, kolkata);
+    const activeCodeSet = new Set();
 
     const slots = defs.map(slotDef => {
+      activeCodeSet.add(slotDef.slotCode);
       const doc = slotMap.get(slotDef.slotCode);
       const bookedCount = doc ? doc.bookedCount : 0;
-      const onlineLimit = slotDef.onlineLimit;
-      const isPast = isPastDate || isSlotPast(date, slotDef, kolkata);
-      const availableOnline = isPast ? 0 : Math.max(0, onlineLimit - bookedCount);
+      const { effectiveCapacity, effectiveOnlineLimit } = resolveEffectiveSlotLimits(slotDef, doc);
+      const lifecycle = evaluateSlotLifecycle(date, slotDef, kolkata);
+
+      const isPast = isPastDate || lifecycle.isExpired;
+      const isBookingClosed = isPastDate || lifecycle.isOnlineBookingClosed;
+      const availableOnline = isBookingClosed ? 0 : Math.max(0, effectiveOnlineLimit - bookedCount);
 
       return {
         slotCode: slotDef.slotCode,
         slotId: slotDef.slotCode,
         label: slotDef.label,
         hour: slotDef.hour,
-        capacity: slotDef.capacity,
-        onlineLimit,
+        capacity: effectiveCapacity,
+        onlineLimit: effectiveOnlineLimit,
         bookedCount,
         availableOnline,
         isPast,
+        isExpired: lifecycle.isExpired,
+        isActiveVisit: lifecycle.isActiveVisit,
+        isBookingClosed,
+        phase: lifecycle.phase,
+        civilDate: lifecycle.civilDateStr,
+        isMidnightSpillover: lifecycle.isMidnightSpillover,
         isFestival: slotDef.isFestival,
-        status: isPast ? 'closed' : availableOnline <= 0 ? 'full' : 'available'
+        status: isBookingClosed ? (lifecycle.isActiveVisit ? 'active' : 'closed') : availableOnline <= 0 ? 'full' : 'available'
       };
     });
+
+    // Surface any confirmed legacy bookings from before a normal<->festival transition
+    const preservedLegacySlots = existingSlots
+      .filter(s => !activeCodeSet.has(s.slotCode || s.slotId) && ((s.bookedCount || 0) > 0 || (s.counterBookedCount || 0) > 0))
+      .map(s => ({
+        slotCode: s.slotCode || s.slotId,
+        label: s.label || s.slotCode,
+        bookedCount: s.bookedCount || 0,
+        counterBookedCount: s.counterBookedCount || 0,
+        capacity: s.capacity
+      }));
 
     return res.json({
       date,
       isFestival,
+      festivalName: isFestival ? (namesByDate[date] || 'Mandir Parv / Festival') : null,
+      hasExtendedHours,
+      configuredCapacity: customCapacity || (hasExtendedHours ? 784 : 370),
       isPastDate,
-      slots
+      slots,
+      preservedLegacySlots
     });
   } catch (err) {
     console.error('[getSlots] Error:', err);
@@ -181,27 +260,33 @@ async function createBooking(req, res) {
     const headcount = members.length;
     const kolkata = getKolkataTime();
 
-    // Reject past date
-    if (visitDate < kolkata.todayStr) {
+    await festivalsIntegration.ensureFestivalsForYears([Number(visitDate.slice(0, 4))]);
+    const { extendedDates, detailsByDate } = await getFestivalDetailsMap();
+    const hasExtendedHours = extendedDates.includes(visitDate);
+    const customCapacity = detailsByDate[visitDate]?.slotCapacity || null;
+
+    // Reject completely past date (while keeping yesterday's festival date open until 2 AM IST)
+    if (isDateFullyPast(visitDate, hasExtendedHours, kolkata)) {
       return res.status(400).json({ error: 'Beeti hui date book nahi ho sakti.' });
     }
 
-    // Determine slot configuration
-    const festDates = await getFestivalDates();
-    const isFestival = festDates.includes(visitDate);
-    const defs = getSlotDefinitions(visitDate, isFestival);
+    const defs = getSlotDefinitions(visitDate, hasExtendedHours, customCapacity);
     const slotDef = defs.find(d => d.slotCode === slotCode || d.slotId === slotCode);
 
     if (!slotDef) {
       return res.status(404).json({ error: 'Chuna gaya slot valid nahi hai.' });
     }
 
-    // Reject past slot start time in Asia/Kolkata
-    if (isSlotPast(visitDate, slotDef, kolkata)) {
-      return res.status(400).json({ error: 'Is slot ka samay nikal chuka hai, kripya doosra slot chunein.' });
+    // Distinguish advance online booking cutoff (slot startMs) vs active visit vs expired (endMs)
+    const lifecycle = evaluateSlotLifecycle(visitDate, slotDef, kolkata);
+    if (lifecycle.isExpired) {
+      return res.status(400).json({ error: 'Is slot ka samay samapt ho chuka hai, kripya doosra slot chunein.' });
     }
-
-    const onlineLimit = slotDef.onlineLimit;
+    if (lifecycle.isOnlineBookingClosed) {
+      return res.status(400).json({
+        error: `Online booking cutoff samapt: "${slotDef.label}" ka samay shuru ho chuka hai, kripya agla slot chunein.`
+      });
+    }
 
     // ── TASK B.1: Pre-reservation Idempotency Check ────────────────────────────
     // If request includes an idempotencyKey and a Family already exists with that key,
@@ -227,8 +312,10 @@ async function createBooking(req, res) {
       }
     }
 
-    // ── STEP 1: Ensure the slot document exists with zero initial bookedCount ──
-    await ensureSlotDocument(visitDate, slotDef);
+    // ── STEP 1: Ensure the slot document exists without clobbering existing quotas ──
+    const slotDoc = await ensureSlotDocument(visitDate, slotDef);
+    const { effectiveOnlineLimit } = resolveEffectiveSlotLimits(slotDef, slotDoc);
+    const onlineLimit = effectiveOnlineLimit;
 
     // ── STEP 2: Atomic reserve via conditional increment ───────────────────────
     // Fails with null if bookedCount + headcount would exceed onlineLimit.
@@ -531,5 +618,6 @@ module.exports = {
   cancelBooking,
   getMyBookings,
   getFamilyBookings,
-  ensureSlotDocument
+  ensureSlotDocument,
+  resolveEffectiveSlotLimits
 };

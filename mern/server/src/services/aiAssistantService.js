@@ -1,8 +1,15 @@
 const Slot = require('../models/Slot');
 const Family = require('../models/Family');
 const Config = require('../models/Config');
-const { getSlotDefinitions, getFestivalDates, getKolkataTime, isSlotPast } = require('./slotsEngine');
-const { predictCrowdLevel, crowdToColor } = require('./crowdEngine');
+const {
+  getSlotDefinitions,
+  getFestivalDates,
+  getFestivalDetailsMap,
+  getKolkataTime,
+  evaluateSlotLifecycle
+} = require('./slotsEngine');
+const { predictCrowdDetails, crowdToColor } = require('./crowdEngine');
+const { resolveEffectiveSlotLimits } = require('../controllers/bookingController');
 const {
   addDaysToKolkata,
   resolveDateFromText: sharedResolveDateFromText,
@@ -73,11 +80,13 @@ async function getSlotStatusTool(dateStr, options = {}) {
       return { error: 'Invalid date format. Expected YYYY-MM-DD.' };
     }
 
-    const festDates = await getFestivalDates();
+    const { dates: festDates, extendedDates, detailsByDate } = await getFestivalDetailsMap();
     const isFestival = festDates.includes(dateStr);
-    const defs = getSlotDefinitions(dateStr, isFestival);
+    const hasExtendedHours = extendedDates.includes(dateStr);
+    const customCapacity = detailsByDate[dateStr]?.slotCapacity || null;
+    const defs = getSlotDefinitions(dateStr, hasExtendedHours, customCapacity);
 
-    const { todayStr, currentHour } = getKolkataTime();
+    const kolkata = getKolkataTime();
     const existingSlots = await Slot.find({ date: dateStr }).lean();
     const map = {};
     for (const s of existingSlots) {
@@ -90,25 +99,29 @@ async function getSlotStatusTool(dateStr, options = {}) {
       const s = map[d.slotId];
       const booked = s ? (s.bookedCount || 0) : 0;
       const counterBooked = s ? (s.counterBookedCount || 0) : 0;
+      const { effectiveOnlineLimit, effectiveCounterLimit } = resolveEffectiveSlotLimits(d, s);
 
-      if (booked > d.onlineCapacity) {
-        console.warn(`[getSlotStatusTool] Inconsistent data: Slot ${d.slotId} on ${dateStr} has bookedCount (${booked}) > onlineCapacity (${d.onlineCapacity})`);
+      if (booked > effectiveOnlineLimit) {
+        console.warn(`[getSlotStatusTool] Inconsistent data: Slot ${d.slotId} on ${dateStr} has bookedCount (${booked}) > onlineCapacity (${effectiveOnlineLimit})`);
       }
 
-      const onlineRemaining = Math.max(0, d.onlineCapacity - booked);
-      const counterRemaining = Math.max(0, d.counterCapacity - counterBooked);
-      const past = isSlotPast(dateStr, d, todayStr, currentHour, festDates);
+      const lifecycle = evaluateSlotLifecycle(dateStr, d, kolkata);
+      const onlineRemaining = lifecycle.isOnlineBookingClosed ? 0 : Math.max(0, effectiveOnlineLimit - booked);
+      const counterRemaining = lifecycle.isExpired ? 0 : Math.max(0, effectiveCounterLimit - counterBooked);
 
       return {
         slotId: d.slotId,
         label: d.label,
         hour: d.hour,
-        isPast: past,
-        onlineCapacity: d.onlineCapacity,
+        isPast: lifecycle.isExpired,
+        isBookingClosed: lifecycle.isOnlineBookingClosed,
+        isActiveVisit: lifecycle.isActiveVisit,
+        phase: lifecycle.phase,
+        onlineCapacity: effectiveOnlineLimit,
         bookedCount: booked,
         onlineRemaining,
         counterRemaining,
-        fitsGroup: onlineRemaining >= groupSize
+        fitsGroup: !lifecycle.isOnlineBookingClosed && onlineRemaining >= groupSize
       };
     });
 
@@ -144,12 +157,18 @@ async function getSlotStatusTool(dateStr, options = {}) {
 
 async function isFestivalDayTool(dateStr) {
   try {
-    const festDates = await getFestivalDates();
+    const { dates: festDates, extendedDates, namesByDate } = await getFestivalDetailsMap();
     const isFest = festDates.includes(dateStr);
+    const hasExtended = extendedDates.includes(dateStr);
+    const name = namesByDate[dateStr] || null;
     return {
       date: dateStr,
       isFestival: isFest,
-      description: isFest ? `${dateStr} festival day hai (darshan raat 2 AM tak uplabdh).` : `${dateStr} normal darshan day hai.`
+      hasExtendedHours: hasExtended,
+      festivalName: name,
+      description: isFest
+        ? `${dateStr}${name ? ` (${name})` : ''} festival day hai${hasExtended ? ' (darshan raat 2 AM tak uplabdh)' : ' (samanya seasonal samay)'}.`
+        : `${dateStr} normal darshan day hai.`
     };
   } catch (err) {
     console.error('[isFestivalDayTool] Error:', err.message);
@@ -159,14 +178,14 @@ async function isFestivalDayTool(dateStr) {
 
 async function getTempleTimingsTool(dateStr) {
   try {
-    const festDates = await getFestivalDates();
-    const isFestival = festDates.includes(dateStr);
-    const defs = getSlotDefinitions(dateStr, isFestival);
+    const { extendedDates, detailsByDate } = await getFestivalDetailsMap();
+    const hasExtendedHours = extendedDates.includes(dateStr);
+    const defs = getSlotDefinitions(dateStr, hasExtendedHours, detailsByDate[dateStr]?.slotCapacity || null);
 
-    if (isFestival) {
+    if (hasExtendedHours) {
       return {
         date: dateStr,
-        dayType: 'Festival Day',
+        dayType: 'Extended Festival Day',
         darshanHours: '7:00 AM se raat 2:00 AM (next morning)',
         totalSlots: defs.length,
         aartiSchedule: 'Nitya Aarti subah 7:00 AM (Shringar) aur shaam 8:00 PM (Shayan) hoti hai.',
@@ -199,16 +218,22 @@ async function getCrowdEstimateTool(dateStr) {
     if (!dateStr || !/^\d{4}-\d{2}-\d{2}$/.test(dateStr)) {
       return { error: 'Invalid date format. Expected YYYY-MM-DD.' };
     }
-    const festDates = await getFestivalDates();
-    const expected = predictCrowdLevel(dateStr, festDates);
+    const { dates: festDates, namesByDate, detailsByDate } = await getFestivalDetailsMap();
+    const prediction = predictCrowdDetails(dateStr, festDates, {
+      festivalNamesByDate: namesByDate,
+      festivalDetailsByDate: detailsByDate,
+      festivalDataAvailable: festDates.some(d => d.startsWith(`${dateStr.slice(0, 4)}-`))
+    });
+    const expected = prediction.expectedCrowd;
     const level = crowdToColor(expected);
     return {
       date: dateStr,
       expected_crowd: expected,
+      is_estimate: true,
       crowd_level: level.toUpperCase(),
       is_forecast: true,
-      description: `Lagbhag ${expected.toLocaleString()} shraddhalu aane ka anuman hai (${level.toUpperCase()} level).`,
-      disclaimer: 'Yeh aitihasik aakdon aur parv calendar par aadharit anuman (forecast) hai, live gate census nahi.'
+      description: `Lagbhag ${expected.toLocaleString()} shraddhalu aane ka anuman hai (${level.toUpperCase()} level · model estimate).`,
+      disclaimer: 'Yeh aitihasik aakdon aur parv calendar par aadharit anuman (forecast estimate) hai, live gate census nahi.'
     };
   } catch (err) {
     console.error('[getCrowdEstimateTool] Error:', err.message);

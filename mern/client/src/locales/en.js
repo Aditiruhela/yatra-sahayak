@@ -65,9 +65,9 @@ export default {
   },
   forecastSection: {
     heading: '5-Day Crowd Forecast',
-    subheading: 'Live devotee turnout outlook powered by festival calendar and Mathura weather signals.',
-    liveWeather: 'Live Weather Synced',
-    fallbackWeather: 'Baseline Forecast Active',
+    subheading: 'Estimated devotee turnout based on verified festival calendar, weekday patterns, and Mathura weather (not a live visitor count).',
+    liveWeather: 'Weather Forecast Live (IST)',
+    fallbackWeather: 'Baseline Estimate Active',
     loading: 'Loading crowd forecast...',
     empty: 'Crowd forecast unavailable right now.',
     suggestedLabel: 'Best slot:',

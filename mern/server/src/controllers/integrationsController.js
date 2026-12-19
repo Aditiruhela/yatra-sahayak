@@ -3,14 +3,14 @@
  *
  * Requirements:
  * 1. GET /api/admin/integrations (staff/admin):
- *    Shows status (LIVE | FALLBACK | MISSING_KEY | OTP_NOT_CONFIGURED), lastSuccessAt,
+ *    Shows status (LIVE | FALLBACK | MISSING_KEY), granular errorType,
+ *    lastSuccessAt, availableYears, totalFestivalDates, nextScheduledRefresh,
  *    and details for Weather, Festivals, Assistant, Safety, and SMS.
  * 2. GET /api/crowd/forecast (public):
- *    Mathura weather forecast (cached 30 min in Mongo) + crowd busyness estimate.
- *    Frontend never calls OpenWeather directly!
+ *    Mathura weather forecast (converted to Asia/Kolkata, cached 30 min in Mongo) +
+ *    5-day crowd estimate with explanation and data completeness status.
  * 3. POST /api/internal/festival-sync:
- *    Protected by a secret header so an external cron (GitHub Actions / cron-job.org)
- *    can trigger festival sync while free-tier Render server sleeps.
+ *    Protected by secret header so an external cron can trigger multi-year festival sync.
  */
 
 const weatherIntegration = require('../integrations/weather');
@@ -18,8 +18,14 @@ const festivalsIntegration = require('../integrations/festivals');
 const assistantIntegration = require('../integrations/assistant');
 const safetyIntegration = require('../integrations/safety');
 const { getSmsStatus } = require('../services/smsService');
-const { getKolkataTime, getFestivalDates } = require('../services/slotsEngine');
-const { predictCrowdLevel, crowdToColor } = require('../services/crowdEngine');
+const { getKolkataTime, getFestivalDetailsMap } = require('../services/slotsEngine');
+const { predictCrowdDetails } = require('../services/crowdEngine');
+
+function addDaysToDateStr(dateStr, days) {
+  const [y, m, d] = dateStr.split('-').map(Number);
+  const dt = new Date(Date.UTC(y, m - 1, d + days, 12, 0, 0));
+  return dt.toISOString().slice(0, 10);
+}
 
 /**
  * GET /api/admin/integrations
@@ -27,32 +33,46 @@ const { predictCrowdLevel, crowdToColor } = require('../services/crowdEngine');
  */
 async function getIntegrationsStatus(req, res) {
   try {
-    const festivalData = await festivalsIntegration.fetch();
-    const weatherData = await weatherIntegration.fetch();
+    const [festivalHealth, weatherHealth] = await Promise.all([
+      festivalsIntegration.getHealthStatus(),
+      weatherIntegration.getHealthStatus()
+    ]);
 
     return res.json({
       timestamp: new Date().toISOString(),
       integrations: {
         weather: {
           name: 'OpenWeather Map Mathura',
-          status: weatherIntegration.status(),
-          lastSuccessAt: weatherIntegration.getLastSuccessAt(),
-          coordinates: { lat: 27.4924, lon: 77.6737 },
-          cacheTTL: '30 minutes (MongoDB TTL index)',
-          cached: weatherData.source === 'cache'
+          status: weatherHealth.status,
+          errorType: weatherHealth.errorType,
+          errorMessage: weatherHealth.errorMessage,
+          lastSuccessAt: weatherHealth.lastSuccessAt,
+          lastAttemptAt: weatherHealth.lastAttemptAt,
+          nextScheduledRefresh: weatherHealth.nextScheduledRefresh,
+          coordinates: weatherHealth.coordinates,
+          cacheTTL: weatherHealth.cacheTTL,
+          cached: weatherHealth.cached,
+          forecastWindowDays: weatherHealth.forecastWindowDays
         },
         festivals: {
           name: 'ShubhAI Panchang Festival Calendar',
-          status: festivalsIntegration.status(),
-          lastSuccessAt: festivalsIntegration.getLastSuccessAt(),
-          festivalCount: festivalData.count || 0,
-          provider: 'ShubhAI / Cached Mongo Baseline'
+          status: festivalHealth.status,
+          errorType: festivalHealth.errorType,
+          errorMessage: festivalHealth.errorMessage,
+          lastSuccessAt: festivalHealth.lastSuccessAt,
+          lastAttemptAt: festivalHealth.lastAttemptAt,
+          nextScheduledRefresh: festivalHealth.nextScheduledRefresh,
+          availableYears: festivalHealth.availableYears,
+          totalFestivalDates: festivalHealth.totalFestivalDates,
+          festivalCount: festivalHealth.totalFestivalDates,
+          yearsSummary: festivalHealth.yearsSummary,
+          provider: 'ShubhAI Panchang / Verified MongoDB Store'
         },
         assistant: {
           name: 'AI Darshan Assistant',
           status: assistantIntegration.status(),
           lastSuccessAt: assistantIntegration.getLastSuccessAt(),
-          model: assistantIntegration.MODEL_NAME || assistantIntegration.GEMINI_MODEL || 'gemini-2.5-flash',
+          model: assistantIntegration.MODEL_NAME || assistantIntegration.GEMINI_MODEL || 'gemini-3.5-flash-lite',
           provider: 'Google Gemini (Google AI Studio) / Grounded Tools'
         },
         safety: {
@@ -78,36 +98,56 @@ async function getIntegrationsStatus(req, res) {
 
 /**
  * GET /api/crowd/forecast
- * Public endpoint: Mathura weather forecast + 5-day crowd estimate.
+ * Public endpoint: Mathura weather forecast (IST) + 5-day crowd estimate.
  */
 async function getCrowdForecast(req, res) {
   try {
-    const { todayStr } = getKolkataTime();
-    const weatherResult = await weatherIntegration.fetch();
-    const festivalDates = await getFestivalDates();
+    const { todayStr, currentYear } = getKolkataTime();
+    await festivalsIntegration.ensureFestivalsForYears([currentYear, currentYear + 1]);
+
+    const [weatherResult, festSnap] = await Promise.all([
+      weatherIntegration.fetch(),
+      getFestivalDetailsMap()
+    ]);
+
+    const festivalDates = festSnap.dates || [];
+    const namesByDate = festSnap.namesByDate || {};
+    const detailsByDate = festSnap.detailsByDate || {};
 
     const forecastList = [];
-    // Compute 5-day daily forecast summaries
     for (let i = 0; i < 5; i++) {
-      const dt = new Date();
-      dt.setDate(dt.getDate() + i);
-      const dateStr = dt.toISOString().split('T')[0];
-
-      const mult = weatherIntegration.getWeatherMultiplier(dateStr, weatherResult.data);
-      const expectedCrowd = predictCrowdLevel(dateStr, festivalDates, mult);
-      const level = crowdToColor(expectedCrowd);
+      const dateStr = addDaysToDateStr(todayStr, i);
+      const weatherAssessment = weatherIntegration.getWeatherAssessment(dateStr, weatherResult.data, weatherResult);
+      const prediction = predictCrowdDetails(dateStr, festivalDates, {
+        weatherAssessment,
+        festivalNamesByDate: namesByDate,
+        festivalDetailsByDate: detailsByDate,
+        festivalDataAvailable: festivalDates.length > 0
+      });
 
       forecastList.push({
         date: dateStr,
-        expected_crowd: expectedCrowd,
-        level,
-        weatherMultiplier: mult,
+        expected_crowd: prediction.expectedCrowd,
+        isEstimate: true,
+        estimateLabel: prediction.estimateLabel,
+        level: prediction.level,
+        isFestival: prediction.isFestival,
+        crowdImpact: prediction.crowdImpact,
+        hasExtendedHours: prediction.hasExtendedHours,
+        festivalName: prediction.festivalName,
+        weatherMultiplier: prediction.weatherMultiplier,
+        weatherSource: prediction.weatherSource,
+        dataStatus: prediction.dataStatus,
+        reason: prediction.reason,
         label: 'estimate'
       });
     }
 
     return res.json({
       location: 'Shri Krishna Janmabhoomi, Mathura',
+      timezone: 'Asia/Kolkata',
+      isEstimate: true,
+      estimateNote: 'Crowd projections are model estimates, not live gate visitor counts.',
       status: weatherIntegration.status(),
       weatherSource: weatherResult.source,
       today: todayStr,
@@ -128,13 +168,12 @@ async function internalFestivalSync(req, res) {
     const providedKey = req.headers['x-internal-key'] || req.headers['x-sync-key'] || req.query.key;
 
     if (!providedKey || providedKey !== secretKey) {
-      // Check if authenticated as admin via standard JWT
       if (!req.user || req.user.role !== 'admin') {
         return res.status(403).json({ error: 'Unauthorized: Valid X-Internal-Key header required.' });
       }
     }
 
-    const result = await festivalsIntegration.syncFestivals({ force: true });
+    const result = await festivalsIntegration.syncCurrentAndUpcomingYears({ force: true });
     return res.json({
       success: true,
       message: 'Festival sync triggered successfully via internal pinger.',

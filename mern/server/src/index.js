@@ -25,7 +25,7 @@ const { logger } = require('./config/logger');
 const { connectDB } = require('./config/db');
 const { ensureUserIndexes } = require('./utils/migrateIndexes');
 const { seedDefaultUsers } = require('./controllers/authController');
-const { syncFestivals } = require('./services/panchangService');
+const { syncCurrentAndUpcomingYears } = require('./integrations/festivals');
 const { shouldSkipLimiter } = require('./middleware/rateLimits');
 const apiRoutes = require('./routes/api');
 
@@ -136,8 +136,8 @@ async function startServer() {
     await ensureUserIndexes();
     await seedDefaultUsers();
 
-    // Sync external festival calendar in background so Render cold starts bind $PORT immediately
-    syncFestivals().catch(syncErr => {
+    // Sync current and upcoming year festival calendars in background so Render cold starts bind $PORT immediately
+    syncCurrentAndUpcomingYears().catch(syncErr => {
       logger.warn({ err: syncErr.message }, '[Yatra Sahayak] Background festival sync skipped/fallback');
     });
 

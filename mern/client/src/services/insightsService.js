@@ -22,7 +22,36 @@ export const insightsService = {
     return apiRequest(`${API_ENDPOINTS.INSIGHTS_BOOKINGS}?date_str=${encodeURIComponent(dateStr)}`);
   },
 
-  syncFestivals() {
-    return apiRequest(API_ENDPOINTS.FESTIVALS_SYNC, { method: 'POST' });
+  getFestivals(year) {
+    const query = year ? `?year=${encodeURIComponent(year)}` : '';
+    return apiRequest(`${API_ENDPOINTS.FESTIVALS}${query}`);
+  },
+
+  syncFestivals(year) {
+    return apiRequest(API_ENDPOINTS.FESTIVALS_SYNC, {
+      method: 'POST',
+      body: JSON.stringify(year ? { year } : {})
+    });
+  },
+
+  addFestivalDate(date, name, year, options = {}) {
+    return apiRequest(API_ENDPOINTS.FESTIVALS_DATE, {
+      method: 'POST',
+      body: JSON.stringify({ date, name, year, ...options })
+    });
+  },
+
+  updateFestivalDate(oldDate, date, name, year, options = {}) {
+    return apiRequest(API_ENDPOINTS.FESTIVALS_DATE, {
+      method: 'PUT',
+      body: JSON.stringify({ oldDate, date, name, year, ...options })
+    });
+  },
+
+  removeFestivalDate(date, year) {
+    return apiRequest(API_ENDPOINTS.FESTIVALS_DATE, {
+      method: 'DELETE',
+      body: JSON.stringify({ date, year })
+    });
   }
 };

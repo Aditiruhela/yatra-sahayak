@@ -14,8 +14,9 @@ const KNOWN_FESTIVALS_2026 = {
   'radha ashtami': '2026-09-19',
   'holi': '2026-03-04',
   'holika dahan': '2026-03-03',
-  'diwali': '2026-11-10',
-  'deepawali': '2026-11-10',
+  'diwali': '2026-11-08',
+  'deepawali': '2026-11-08',
+  'govardhan puja': '2026-11-10',
   'dev deepawali': '2026-11-24',
   'makar sankranti': '2026-01-14',
   'sankranti': '2026-01-14',
@@ -25,7 +26,9 @@ const KNOWN_FESTIVALS_2026 = {
   'hanuman jayanti': '2026-04-02',
   'guru purnima': '2026-07-29',
   'raksha bandhan': '2026-08-28',
-  'sharad purnima': '2026-10-25'
+  'sharad purnima': '2026-10-25',
+  'gita jayanti': '2026-12-20',
+  'mokshada ekadashi': '2026-12-20'
 };
 
 const DAY_NAMES = {

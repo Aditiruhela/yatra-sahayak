@@ -41,7 +41,9 @@ export const API_ENDPOINTS = Object.freeze({
   INSIGHTS_FAIRNESS: '/insights/fairness',
   INSIGHTS_PRIVACY: '/insights/privacy',
   INSIGHTS_BOOKINGS: '/insights/bookings',
-  FESTIVALS_SYNC: '/festivals/sync'
+  FESTIVALS: '/festivals',
+  FESTIVALS_SYNC: '/festivals/sync',
+  FESTIVALS_DATE: '/festivals/date'
 });
 
 export const SUPPORTED_LANGUAGES = Object.freeze([

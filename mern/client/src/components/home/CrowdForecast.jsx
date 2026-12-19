@@ -67,10 +67,19 @@ export default function CrowdForecast({
             <p style={{ margin: 0, color: 'var(--ink-soft)', fontSize: '0.9rem' }}>
               {fcCopy.subheading}
             </p>
-            <StatusBadge
-              tone={weatherSource === 'live' ? CROWD_LEVELS.GREEN : CROWD_LEVELS.YELLOW}
-              label={weatherSource === 'live' ? fcCopy.liveWeather : fcCopy.fallbackWeather}
-            />
+            <div style={{ display: 'flex', gap: '8px', alignItems: 'center', flexWrap: 'wrap' }}>
+              <StatusBadge tone="yellow" label="Model Estimate" />
+              <StatusBadge
+                tone={weatherSource === 'live' || weatherSource === 'cache' ? CROWD_LEVELS.GREEN : CROWD_LEVELS.YELLOW}
+                label={
+                  weatherSource === 'live'
+                    ? fcCopy.liveWeather
+                    : weatherSource === 'cache'
+                      ? 'Cached Weather (IST)'
+                      : fcCopy.fallbackWeather
+                }
+              />
+            </div>
           </div>
 
           {loading ? (
@@ -92,6 +101,7 @@ export default function CrowdForecast({
                     key={item.date || idx}
                     type="button"
                     className="forecast-day-card"
+                    title={item.reason || ''}
                     onClick={() => handleDayClick(item.date)}
                   >
                     <div className="forecast-weekday">{weekday}</div>

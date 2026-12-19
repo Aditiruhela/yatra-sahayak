@@ -1,7 +1,14 @@
 const Slot = require('../models/Slot');
 const Family = require('../models/Family');
-const { getSlotDefinitions, getFestivalDates, getKolkataTime } = require('../services/slotsEngine');
-const { ensureSlotDocument } = require('./bookingController');
+const festivalsIntegration = require('../integrations/festivals');
+const {
+  getSlotDefinitions,
+  getFestivalDetailsMap,
+  evaluateSlotLifecycle,
+  isDateFullyPast,
+  getKolkataTime
+} = require('../services/slotsEngine');
+const { ensureSlotDocument, resolveEffectiveSlotLimits } = require('./bookingController');
 
 const CODE_CHARS = 'ABCDEFGHJKLMNPQRSTUVWXYZ23456789';
 
@@ -20,40 +27,59 @@ async function bookAtCounter(req, res) {
     if (!familyName || !visitDate || !slotId) {
       return res.status(400).json({ error: 'Family name, date aur slot zaroori hain.' });
     }
+    if (!/^\d{4}-\d{2}-\d{2}$/.test(visitDate)) {
+      return res.status(400).json({ error: 'Valid visitDate (YYYY-MM-DD) zaroori hai.' });
+    }
 
     const n = parseInt(memberCount, 10) || (Array.isArray(memberNames) ? memberNames.length : 1);
     if (n < 1 || n > 15) {
       return res.status(400).json({ error: 'Group size 1 se 15 ke beech hona chahiye.' });
     }
 
-    const festDates = await getFestivalDates();
-    const isFestival = festDates.includes(visitDate);
-    const defs = getSlotDefinitions(visitDate, isFestival);
+    const kolkata = getKolkataTime();
+    await festivalsIntegration.ensureFestivalsForYears([Number(visitDate.slice(0, 4))]);
+    const { extendedDates, detailsByDate } = await getFestivalDetailsMap();
+    const hasExtendedHours = extendedDates.includes(visitDate);
+    const customCapacity = detailsByDate[visitDate]?.slotCapacity || null;
+
+    if (isDateFullyPast(visitDate, hasExtendedHours, kolkata)) {
+      return res.status(400).json({ error: 'Beeti hui date ke liye counter pass jaari nahi kiya ja sakta.' });
+    }
+
+    const defs = getSlotDefinitions(visitDate, hasExtendedHours, customCapacity);
     const slotDef = defs.find(d => d.slotId === slotId);
 
     if (!slotDef) {
       return res.status(404).json({ error: 'Invalid slot ID.' });
     }
 
+    // Counter passes remain open through active visit duration until endMs
+    const lifecycle = evaluateSlotLifecycle(visitDate, slotDef, kolkata);
+    if (lifecycle.isExpired) {
+      return res.status(400).json({ error: `Slot "${slotDef.label}" samapt ho chuka hai.` });
+    }
+
     const slotDoc = await ensureSlotDocument(visitDate, slotDef);
     const slotKey = slotDoc.slotKey;
+    const { effectiveCounterLimit } = resolveEffectiveSlotLimits(slotDef, slotDoc);
 
     // Concurrency-safe atomic reservation against COUNTER quota
     const updatedSlot = await Slot.findOneAndUpdate(
       {
         slotKey,
-        counterBookedCount: { $lte: slotDef.counterCapacity - n }
+        counterBookedCount: { $lte: effectiveCounterLimit - n }
       },
       {
-        $inc: { counterBookedCount: n }
+        $inc: { counterBookedCount: n },
+        $set: { updatedAt: new Date() }
       },
       { new: true }
     );
 
     if (!updatedSlot) {
       const current = await Slot.findOne({ slotKey });
-      const currentCounter = current ? current.counterBookedCount : slotDef.counterCapacity;
-      const counterLeft = Math.max(0, slotDef.counterCapacity - currentCounter);
+      const currentCounter = current ? current.counterBookedCount : effectiveCounterLimit;
+      const counterLeft = Math.max(0, effectiveCounterLimit - currentCounter);
       return res.status(409).json({
         error: `Counter quota mein ${n} seats uplabdh nahi hain (sirf ${counterLeft} counter seats bachi hain).`
       });
@@ -66,7 +92,7 @@ async function bookAtCounter(req, res) {
       ? memberNames.map(name => ({ name: String(name).trim(), hasPhone: false }))
       : Array.from({ length: n }, (_, i) => ({ name: `${familyName} Sadasya ${i + 1}`, hasPhone: false }));
 
-    const newFamily = await Family.create({
+    await Family.create({
       familyCode,
       familyName: familyName.trim(),
       leadPhone: (leadPhone || 'Counter-WalkIn').trim(),
@@ -92,7 +118,7 @@ async function bookAtCounter(req, res) {
       slotId,
       headcount: n,
       channel: 'counter',
-      counterSeatsRemaining: Math.max(0, slotDef.counterCapacity - updatedSlot.counterBookedCount)
+      counterSeatsRemaining: Math.max(0, effectiveCounterLimit - updatedSlot.counterBookedCount)
     });
 
   } catch (err) {
@@ -104,4 +130,3 @@ async function bookAtCounter(req, res) {
 module.exports = {
   bookAtCounter
 };
-

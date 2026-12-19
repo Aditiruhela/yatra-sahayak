@@ -12,6 +12,10 @@ const assert = require('assert');
 const {
   getSlotDefinitions,
   isSlotPast,
+  isSlotBookingClosed,
+  isDateFullyPast,
+  evaluateSlotLifecycle,
+  getSlotTimeBounds,
   getKolkataTime
 } = require('../../src/services/slotsEngine');
 
@@ -57,6 +61,72 @@ function runSlotsEngineTests() {
   const { todayStr, currentHour } = getKolkataTime();
   assert.ok(/\d{4}-\d{2}-\d{2}/.test(todayStr), 'Kolkata todayStr must be YYYY-MM-DD');
   assert.ok(typeof currentHour === 'number', 'Kolkata currentHour must be a number');
+
+  // Test 6: Midnight Festival Boundaries (11:59 PM, 12 AM, 12:30 AM, 1 AM, 1:59 AM, 2 AM IST)
+  const festServiceDate = '2026-11-20';
+  const festSlotDefs = getSlotDefinitions(festServiceDate, true);
+  const slot12Am = festSlotDefs.find(s => s.hour === 0); // f_slot18: 12 AM - 1 AM (2026-11-21 IST)
+  const slot1Am = festSlotDefs.find(s => s.hour === 1);  // f_slot19: 1 AM - 2 AM (2026-11-21 IST)
+
+  const bounds12Am = getSlotTimeBounds(festServiceDate, slot12Am);
+  const bounds1Am = getSlotTimeBounds(festServiceDate, slot1Am);
+  assert.strictEqual(bounds12Am.civilDateStr, '2026-11-21', '12 AM festival slot must map to next civil date in IST');
+  assert.strictEqual(bounds12Am.startMs, Date.parse('2026-11-21T00:00:00+05:30'));
+  assert.strictEqual(bounds12Am.endMs, Date.parse('2026-11-21T01:00:00+05:30'));
+  assert.strictEqual(bounds1Am.startMs, Date.parse('2026-11-21T01:00:00+05:30'));
+  assert.strictEqual(bounds1Am.endMs, Date.parse('2026-11-21T02:00:00+05:30'));
+
+  const istAt = (isoIst) => getKolkataTime(new Date(isoIst));
+
+  // 11:59 PM IST (2026-11-20): both 12 AM & 1 AM slots upcoming and open for booking
+  const t2359 = istAt('2026-11-20T23:59:00+05:30');
+  assert.strictEqual(evaluateSlotLifecycle(festServiceDate, slot12Am, t2359).phase, 'upcoming');
+  assert.strictEqual(isSlotBookingClosed(festServiceDate, slot12Am, t2359, { channel: 'online' }), false);
+  assert.strictEqual(isSlotPast(festServiceDate, slot12Am, t2359), false);
+  assert.strictEqual(isSlotPast(festServiceDate, slot1Am, t2359), false);
+  assert.strictEqual(isDateFullyPast(festServiceDate, true, t2359), false);
+
+  // 12:00 AM IST (2026-11-21): 12 AM active visit starts (online cutoff passed, entry/counter open); 1 AM still upcoming
+  const t0000 = istAt('2026-11-21T00:00:00+05:30');
+  const life12At0000 = evaluateSlotLifecycle(festServiceDate, slot12Am, t0000);
+  assert.strictEqual(life12At0000.phase, 'active');
+  assert.strictEqual(life12At0000.isActiveVisit, true);
+  assert.strictEqual(life12At0000.isBookingCutoffPassed, true);
+  assert.strictEqual(life12At0000.isCounterBookingOpen, true);
+  assert.strictEqual(life12At0000.isEntryAllowed, true);
+  assert.strictEqual(isSlotPast(festServiceDate, slot12Am, t0000), false);
+  assert.strictEqual(isSlotBookingClosed(festServiceDate, slot1Am, t0000, { channel: 'online' }), false);
+
+  // 12:30 AM IST (2026-11-21, exact E.2 case): 12 AM slot active (NOT past), 1 AM still bookable online
+  const t0030 = istAt('2026-11-21T00:30:00+05:30');
+  assert.strictEqual(evaluateSlotLifecycle(festServiceDate, slot12Am, t0030).phase, 'active');
+  assert.strictEqual(isSlotPast(festServiceDate, slot12Am, t0030), false);
+  assert.strictEqual(isSlotBookingClosed(festServiceDate, slot12Am, t0030, { channel: 'online' }), true);
+  assert.strictEqual(isSlotBookingClosed(festServiceDate, slot12Am, t0030, { channel: 'counter' }), false);
+  assert.strictEqual(isSlotBookingClosed(festServiceDate, slot1Am, t0030, { channel: 'online' }), false);
+  assert.strictEqual(isDateFullyPast(festServiceDate, true, t0030), false);
+
+  // 1:00 AM IST (2026-11-21): 12 AM expired; 1 AM active visit starts
+  const t0100 = istAt('2026-11-21T01:00:00+05:30');
+  assert.strictEqual(evaluateSlotLifecycle(festServiceDate, slot12Am, t0100).phase, 'expired');
+  assert.strictEqual(isSlotPast(festServiceDate, slot12Am, t0100), true);
+  assert.strictEqual(evaluateSlotLifecycle(festServiceDate, slot12Am, t0100).isEntryAllowed, false);
+  assert.strictEqual(evaluateSlotLifecycle(festServiceDate, slot1Am, t0100).phase, 'active');
+  assert.strictEqual(isSlotPast(festServiceDate, slot1Am, t0100), false);
+
+  // 1:59 AM IST (2026-11-21): 1 AM slot still active and valid
+  const t0159 = istAt('2026-11-21T01:59:00+05:30');
+  assert.strictEqual(evaluateSlotLifecycle(festServiceDate, slot1Am, t0159).phase, 'active');
+  assert.strictEqual(isSlotPast(festServiceDate, slot1Am, t0159), false);
+  assert.strictEqual(isDateFullyPast(festServiceDate, true, t0159), false);
+
+  // 2:00 AM IST (2026-11-21): both midnight slots expired; previous festival service date now fully past
+  const t0200 = istAt('2026-11-21T02:00:00+05:30');
+  assert.strictEqual(evaluateSlotLifecycle(festServiceDate, slot1Am, t0200).phase, 'expired');
+  assert.strictEqual(isSlotPast(festServiceDate, slot1Am, t0200), true);
+  assert.strictEqual(evaluateSlotLifecycle(festServiceDate, slot1Am, t0200).isCounterBookingOpen, false);
+  assert.strictEqual(evaluateSlotLifecycle(festServiceDate, slot1Am, t0200).isEntryAllowed, false);
+  assert.strictEqual(isDateFullyPast(festServiceDate, true, t0200), true);
 
   console.log('✅ slotsEngine pure function tests passed.');
 }

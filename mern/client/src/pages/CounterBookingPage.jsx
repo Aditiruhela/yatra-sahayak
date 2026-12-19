@@ -23,7 +23,9 @@ export default function CounterBookingPage({ authUser }) {
       const data = await availabilityService.getAvailableSlots(dateStr);
       const list = data.slots || [];
       setSlots(list);
-      if (list.length > 0) setSelectedSlotId(list[0].slotId);
+      const firstOpen = list.find(s => !s.isCounterClosed && s.counterRemaining > 0);
+      if (firstOpen) setSelectedSlotId(firstOpen.slotId);
+      else if (list.length > 0) setSelectedSlotId(list[0].slotId);
     } catch {
       setSlots([]);
     }
@@ -81,8 +83,8 @@ export default function CounterBookingPage({ authUser }) {
         <FormField label="Select Slot (Counter Quota Remaining)">
           <select value={selectedSlotId} onChange={e => setSelectedSlotId(e.target.value)}>
             {slots.map(slot => (
-              <option key={slot.slotId} value={slot.slotId} disabled={slot.counterRemaining <= 0}>
-                {slot.label} — ({slot.counterRemaining} Counter Left / {slot.counterCapacity})
+              <option key={slot.slotId} value={slot.slotId} disabled={slot.counterRemaining <= 0 || slot.isCounterClosed}>
+                {slot.label}{slot.isActiveVisit ? ' [Active]' : ''}{slot.isCounterClosed ? ' [Expired]' : ` — (${slot.counterRemaining} Counter Left / ${slot.counterCapacity})`}
               </option>
             ))}
           </select>

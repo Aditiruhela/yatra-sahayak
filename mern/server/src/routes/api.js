@@ -8,7 +8,14 @@ const {
   getCrowdForecast,
   internalFestivalSync
 } = require('../controllers/integrationsController');
-const { addFestivalDate, removeFestivalDate } = require('../integrations/festivals');
+const {
+  addFestivalDate,
+  updateFestivalDate,
+  removeFestivalDate,
+  fetchFestivals,
+  syncFestivals,
+  syncCurrentAndUpcomingYears
+} = require('../integrations/festivals');
 
 const chatLimiter = rateLimit({
   windowMs: 60 * 1000,
@@ -72,7 +79,6 @@ const {
   reconcileSlotBookings
 } = require('../controllers/adminController');
 const { handleChat } = require('../controllers/assistantController');
-const { syncFestivals } = require('../services/panchangService');
 
 // ── Health Check ────────────────────────────────────────────────────────────
 router.get('/health', (req, res) =>
@@ -240,11 +246,23 @@ router.get('/insights/fairness', requireAuth(['staff', 'admin']), getFairnessIns
 router.get('/insights/privacy', requireAuth(['staff', 'admin']), getPrivacyInsight);
 router.get('/insights/bookings', requireAuth(['staff', 'admin']), getBookingsInsight);
 
-// ── Festival Sync (Admin only) ───────────────────────────────────────────────
+// ── Festival Sync & Admin Management ─────────────────────────────────────────
+router.get('/festivals', requireAuth(['staff', 'admin']), async (req, res) => {
+  try {
+    const targetYear = req.query.year ? parseInt(req.query.year, 10) : undefined;
+    const data = await fetchFestivals(targetYear, { seedBaseline: true });
+    return res.json(data);
+  } catch (err) {
+    return res.status(500).json({ error: err.message });
+  }
+});
+
 router.post('/festivals/sync', requireAuth(['admin']), async (req, res) => {
   try {
-    const { apiKey, year, mockResponse } = req.body || {};
-    const result = await syncFestivals({ apiKey, year, mockResponse });
+    const { apiKey, year, years, mockResponse, force } = req.body || {};
+    const result = (year || years || mockResponse !== undefined)
+      ? await syncFestivals({ apiKey, year, years, mockResponse, force: force !== false, seedBaselineOnFailure: false })
+      : await syncCurrentAndUpcomingYears({ force: true });
     return res.json(result);
   } catch (err) {
     return res.status(500).json({ error: err.message });
@@ -254,8 +272,18 @@ router.post('/festivals/sync', requireAuth(['admin']), async (req, res) => {
 // ── Admin Festival Date Manual Management (Admin only) ───────────────────────
 router.post('/festivals/date', requireAuth(['admin']), async (req, res) => {
   try {
-    const { date, year } = req.body;
-    const result = await addFestivalDate(date, year);
+    const { date, year, name, crowdImpact, extendedHours, slotCapacity } = req.body || {};
+    const result = await addFestivalDate(date, year, name, { crowdImpact, extendedHours, slotCapacity });
+    return res.json({ success: true, result });
+  } catch (err) {
+    return res.status(400).json({ error: err.message });
+  }
+});
+
+router.put('/festivals/date', requireAuth(['admin']), async (req, res) => {
+  try {
+    const { oldDate, date, name, year, crowdImpact, extendedHours, slotCapacity } = req.body || {};
+    const result = await updateFestivalDate({ oldDate, date, name, year, crowdImpact, extendedHours, slotCapacity });
     return res.json({ success: true, result });
   } catch (err) {
     return res.status(400).json({ error: err.message });
@@ -264,7 +292,7 @@ router.post('/festivals/date', requireAuth(['admin']), async (req, res) => {
 
 router.delete('/festivals/date', requireAuth(['admin']), async (req, res) => {
   try {
-    const { date, year } = req.body;
+    const { date, year } = req.body || {};
     const result = await removeFestivalDate(date, year);
     return res.json({ success: true, result });
   } catch (err) {
