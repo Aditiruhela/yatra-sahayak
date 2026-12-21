@@ -18,7 +18,8 @@ export default function BookingReview({
   onEditDateSlot,
   onEditVisitors
 }) {
-  const { copy } = useLanguage();
+  const { copy, language } = useLanguage();
+  const isHindi = language === 'hi';
   const brCopy = copy.booking?.review || {};
 
   if (!selectedDate || !selectedSlot) return null;
@@ -181,10 +182,17 @@ export default function BookingReview({
         </div>
 
         <p style={{ margin: '8px 0 6px', fontSize: '0.82rem', color: 'var(--ink-soft)' }}>
-          <strong>{brCopy.freeGraceLabel || 'Free Storage Window:'}</strong> Free until slot end ({selectedSlot.label}) + <strong>{policy.gracePeriodMinutes} mins</strong> free grace period.
+          <strong>{brCopy.freeGraceLabel || (isHindi ? 'निःशुल्क स्टोरेज समय:' : 'Free Storage Window:')}</strong>{' '}
+          {isHindi
+            ? <>स्लॉट समाप्ति ({selectedSlot.label}) तक + <strong>{policy.gracePeriodMinutes} मिनट</strong> निःशुल्क ग्रेस अवधि।</>
+            : <>Free until slot end ({selectedSlot.label}) + <strong>{policy.gracePeriodMinutes} mins</strong> free grace period.</>}
           {totalDeclaredCount > 0
-            ? ` Estimated overdue rate if held past grace: ~INR ${potentialPerIntervalInr.toFixed(0)} per ${policy.intervalMinutes}-min interval (cap INR ${((policy.maxChargeCapPaise ?? 50000) / 100).toFixed(0)}).`
-            : ' No items declared for storage (cloakroom deposit optional).'}
+            ? (isHindi
+                ? ` कुल घोषित सामान: ${totalDeclaredCount}। ग्रेस के बाद संभावित अतिरिक्त शुल्क: INR ${potentialPerIntervalInr.toFixed(0)} प्रति ${policy.intervalMinutes}-मिनट अंतराल (अधिकतम सीमा INR ${((policy.maxChargeCapPaise ?? 50000) / 100).toFixed(0)})।`
+                : ` Total declared items: ${totalDeclaredCount}. Estimated additional charge if held past grace: INR ${potentialPerIntervalInr.toFixed(0)} per ${policy.intervalMinutes}-minute interval (cap INR ${((policy.maxChargeCapPaise ?? 50000) / 100).toFixed(0)}).`)
+            : (isHindi
+                ? ' स्टोरेज के लिए कोई सामान घोषित नहीं किया गया (क्लॉकरूम वैकल्पिक है)।'
+                : ' No items declared for storage (cloakroom deposit optional).')}
         </p>
         <p style={{ margin: '0 0 8px', fontSize: '0.79rem', color: 'var(--amber)' }}>
           {brCopy.estimateDisclaimer || 'Declaration is an estimate only. Actual deposited items & locker assignments must be verified physically by cloakroom staff.'}

@@ -1,5 +1,6 @@
 import React, { useState, useEffect, useCallback } from 'react';
 import { cloakroomService } from '../../services/cloakroomService';
+import { occupancyService } from '../../services/occupancyService';
 import StatusBadge from '../common/StatusBadge';
 import Loader from '../common/Loader';
 
@@ -9,6 +10,7 @@ function formatInr(paise) {
 
 export default function AdminCloakroomPanel() {
   const [analytics, setAnalytics] = useState(null);
+  const [movementsData, setMovementsData] = useState(null);
   const [policy, setPolicy] = useState(null);
   const [lockers, setLockers] = useState([]);
   const [loading, setLoading] = useState(false);
@@ -33,12 +35,14 @@ export default function AdminCloakroomPanel() {
   const loadAdminCloakroom = useCallback(async () => {
     setLoading(true);
     try {
-      const [aRes, pRes, lRes] = await Promise.all([
+      const [aRes, pRes, lRes, mRes] = await Promise.all([
         cloakroomService.getAdminAnalytics(1, 15),
         cloakroomService.getAdminPolicy(),
-        cloakroomService.listLockers({})
+        cloakroomService.listLockers({}),
+        occupancyService.getMovements({ limit: 15 })
       ]);
       setAnalytics(aRes);
+      setMovementsData(mRes);
       if (pRes?.policy) {
         const p = pRes.policy;
         setPolicy(p);
@@ -139,12 +143,20 @@ export default function AdminCloakroomPanel() {
           <>
             <div className="insight-stat-grid">
               <div className="insight-stat-tile">
-                <div style={{ fontSize: '0.78rem', color: 'var(--ink-soft)' }}>Locker Utilization</div>
-                <strong>{analytics.lockerSummary.utilizationPct}% ({analytics.lockerSummary.occupied}/{analytics.lockerSummary.total})</strong>
+                <div style={{ fontSize: '0.78rem', color: 'var(--ink-soft)' }}>Locker Inventory &amp; Utilization</div>
+                <strong>
+                  {analytics.lockerSummary.utilizationPct}% · Available: {analytics.lockerSummary.available} · Occupied: {analytics.lockerSummary.occupied} / Total: {analytics.lockerSummary.total}
+                </strong>
               </div>
               <div className="insight-stat-tile">
-                <div style={{ fontSize: '0.78rem', color: 'var(--ink-soft)' }}>Active / Overdue</div>
-                <strong>{analytics.depositSummary.activeDeposits} ({analytics.depositSummary.overdueDeposits} overdue)</strong>
+                <div style={{ fontSize: '0.78rem', color: 'var(--ink-soft)' }}>Recorded Gate Occupancy</div>
+                <strong>
+                  {movementsData?.snapshot?.recordedOccupancy ?? 0} inside ({movementsData?.snapshot?.todayEntries ?? 0} in / {movementsData?.snapshot?.todayExits ?? 0} out)
+                </strong>
+              </div>
+              <div className="insight-stat-tile">
+                <div style={{ fontSize: '0.78rem', color: 'var(--ink-soft)' }}>Active / Overdue Deposits</div>
+                <strong>{analytics.depositSummary.activeDeposits} active ({analytics.depositSummary.overdueDeposits} overdue)</strong>
               </div>
               <div className="insight-stat-tile">
                 <div style={{ fontSize: '0.78rem', color: 'var(--ink-soft)' }}>Pending Collection Queue</div>
@@ -293,12 +305,13 @@ export default function AdminCloakroomPanel() {
         </section>
       </div>
 
-      {analytics && ((analytics.recentPayments || []).length > 0 || (analytics.auditEvents || []).length > 0) && (
+      {((analytics && ((analytics.recentPayments || []).length > 0 || (analytics.auditEvents || []).length > 0)) ||
+        (movementsData && (movementsData.movements || []).length > 0)) && (
         <div className="grid-two" style={{ marginTop: '16px' }}>
           <section className="panel">
             <h3 style={{ margin: '0 0 8px', fontSize: '1.02rem' }}>Recent Simulated Payments</h3>
             <div style={{ maxHeight: '180px', overflowY: 'auto', fontSize: '0.82rem' }}>
-              {(analytics.recentPayments || []).length === 0 ? (
+              {(analytics?.recentPayments || []).length === 0 ? (
                 <p style={{ color: 'var(--ink-soft)' }}>No simulated settlements recorded yet.</p>
               ) : (
                 analytics.recentPayments.map(p => (
@@ -311,14 +324,31 @@ export default function AdminCloakroomPanel() {
           </section>
 
           <section className="panel">
-            <h3 style={{ margin: '0 0 8px', fontSize: '1.02rem' }}>Staff & Audit Trail</h3>
+            <h3 style={{ margin: '0 0 8px', fontSize: '1.02rem' }}>Staff &amp; Audit Trail</h3>
             <div style={{ maxHeight: '180px', overflowY: 'auto', fontSize: '0.82rem' }}>
-              {(analytics.auditEvents || []).length === 0 ? (
+              {(analytics?.auditEvents || []).length === 0 ? (
                 <p style={{ color: 'var(--ink-soft)' }}>No cloakroom/gate audit actions yet.</p>
               ) : (
                 analytics.auditEvents.map(ev => (
                   <div key={ev._id} style={{ padding: '4px 0', borderBottom: '1px solid var(--border-subtle)' }}>
                     <strong>{ev.action}</strong> · {ev.targetId} · by {ev.actorRole} ({ev.actorId})
+                  </div>
+                ))
+              )}
+            </div>
+          </section>
+
+          <section className="panel" style={{ gridColumn: '1 / -1' }}>
+            <h3 style={{ margin: '0 0 8px', fontSize: '1.02rem' }}>Gate Entry &amp; Exit Movement History</h3>
+            <div style={{ maxHeight: '200px', overflowY: 'auto', fontSize: '0.82rem' }}>
+              {(movementsData?.movements || []).length === 0 ? (
+                <p style={{ color: 'var(--ink-soft)' }}>No gate movements recorded yet.</p>
+              ) : (
+                movementsData.movements.map(mv => (
+                  <div key={mv.eventId} style={{ padding: '4px 0', borderBottom: '1px solid var(--border-subtle)' }}>
+                    <strong>{String(mv.action || '').toUpperCase()}</strong> ({mv.headcountDelta >= 0 ? `+${mv.headcountDelta}` : mv.headcountDelta}) · Code:{' '}
+                    <strong>{mv.familyCode}</strong> · {mv.scope} · {(mv.memberNames || []).join(', ') || 'Family'}
+                    {mv.reason ? ` · Note: ${mv.reason}` : ''}
                   </div>
                 ))
               )}
