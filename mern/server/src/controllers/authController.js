@@ -1,3 +1,4 @@
+const mongoose = require('mongoose');
 const jwt = require('jsonwebtoken');
 const bcrypt = require('bcryptjs');
 const rateLimit = require('express-rate-limit');
@@ -102,6 +103,7 @@ function resolveCookieOptions(res) {
 function issueAuthTokens(user, res = null) {
   const role = user.role === 'visitor' ? 'pilgrim' : (user.role || 'pilgrim');
   const userIdStr = user._id ? user._id.toString() : (user.id || user.userId);
+  const tokenVersion = Number.isFinite(user.tokenVersion) ? user.tokenVersion : 0;
 
   const accessPayload = {
     id: userIdStr,
@@ -112,12 +114,13 @@ function issueAuthTokens(user, res = null) {
     email: user.email || null,
     role,
     name: user.name || 'Shraddhalu',
-    familyCode: user.familyCode || null
+    familyCode: user.familyCode || null,
+    tv: tokenVersion
   };
 
   const accessToken = jwt.sign(accessPayload, env.JWT_ACCESS_SECRET, { expiresIn: '15m' });
   const refreshToken = jwt.sign(
-    { id: userIdStr, role },
+    { id: userIdStr, role, tv: tokenVersion },
     env.JWT_REFRESH_SECRET,
     { expiresIn: '7d' }
   );
@@ -306,7 +309,6 @@ async function interimLogin(req, res) {
       success: true,
       token: tokens.accessToken,
       accessToken: tokens.accessToken,
-      refreshToken: tokens.refreshToken,
       user: user.toSafeObject()
     });
   } catch (err) {
@@ -420,11 +422,15 @@ async function changePassword(req, res) {
 
     user.passwordHash = await bcrypt.hash(trimmedNew, 10);
     user.mustChangePassword = false;
+    user.tokenVersion = (user.tokenVersion || 0) + 1;
     await user.save();
 
+    const tokens = issueAuthTokens(user, res);
     return res.json({
       success: true,
       message: 'Password safaltapoorvak badal diya gaya hai.',
+      token: tokens.accessToken,
+      accessToken: tokens.accessToken,
       user: user.toSafeObject()
     });
   } catch (err) {
@@ -465,7 +471,6 @@ async function loginUser(req, res) {
         success: true,
         token: tokens.accessToken,
         accessToken: tokens.accessToken,
-        refreshToken: tokens.refreshToken,
         user: user.toSafeObject()
       });
     }
@@ -823,7 +828,6 @@ async function verifyPhoneWidget(req, res) {
       verifiedPhone: verified.maskedPhone,
       token: tokens.accessToken,
       accessToken: tokens.accessToken,
-      refreshToken: tokens.refreshToken,
       user: user.toSafeObject(),
       isNewUser
     });
@@ -1037,7 +1041,6 @@ async function verifyEmailOtpHandler(req, res) {
       verifiedEmail: maskEmail(cleanEmail),
       token: tokens.accessToken,
       accessToken: tokens.accessToken,
-      refreshToken: tokens.refreshToken,
       user: user.toSafeObject(),
       isNewUser
     });
@@ -1940,26 +1943,48 @@ async function refreshToken(req, res) {
   try {
     const token = req.cookies?.refreshToken || req.body?.refreshToken || req.headers['x-refresh-token'];
     if (!token) {
-      return res.status(401).json({ error: 'Refresh token missing. Please sign in.' });
+      return res.status(401).json({
+        code: 'REFRESH_TOKEN_MISSING',
+        error: 'Your session has expired. Please sign in again.'
+      });
     }
 
     let decoded;
     try {
       decoded = jwt.verify(token, env.JWT_REFRESH_SECRET);
     } catch (err) {
-      return res.status(401).json({ error: 'Invalid or expired refresh token.' });
+      clearAuthCookies(res);
+      return res.status(401).json({
+        code: err?.name === 'TokenExpiredError' ? 'REFRESH_TOKEN_EXPIRED' : 'REFRESH_TOKEN_INVALID',
+        error: 'Your session has expired. Please sign in again.'
+      });
     }
 
     const user = await User.findById(decoded.id);
     if (!user) {
-      return res.status(401).json({ error: 'User not found.' });
+      clearAuthCookies(res);
+      return res.status(401).json({
+        code: 'SESSION_USER_NOT_FOUND',
+        error: 'Your session has expired. Please sign in again.'
+      });
+    }
+
+    const currentTv = Number.isFinite(user.tokenVersion) ? user.tokenVersion : 0;
+    const tokenTv = Number.isInteger(decoded.tv) ? decoded.tv : 0;
+    if (tokenTv !== currentTv) {
+      clearAuthCookies(res);
+      return res.status(401).json({
+        code: 'SESSION_REVOKED',
+        error: 'Your session has expired. Please sign in again.'
+      });
     }
 
     const tokens = issueAuthTokens(user, res);
     return res.json({
       success: true,
       token: tokens.accessToken,
-      accessToken: tokens.accessToken
+      accessToken: tokens.accessToken,
+      user: user.toSafeObject()
     });
   } catch (err) {
     console.error('[Refresh Token Error]', err);
@@ -1969,10 +1994,41 @@ async function refreshToken(req, res) {
 
 /**
  * POST /api/auth/logout
- * Clears httpOnly authentication cookies.
+ * Clears httpOnly authentication cookies and revokes active token version.
  */
 async function logoutUser(req, res) {
   try {
+    let actorId = null;
+    const rt = req.cookies?.refreshToken;
+    const bearer =
+      req.headers.authorization && req.headers.authorization.startsWith('Bearer ')
+        ? req.headers.authorization.slice(7).trim()
+        : null;
+    const at = req.cookies?.accessToken || bearer;
+
+    if (rt) {
+      try {
+        const decodedRt = jwt.verify(rt, env.JWT_REFRESH_SECRET, { ignoreExpiration: true });
+        actorId = decodedRt?.id || null;
+      } catch {
+        actorId = null;
+      }
+    }
+    if (!actorId && at) {
+      try {
+        const decodedAt = verifyJwtWithSecrets(at, { ignoreExpiration: true });
+        if (decodedAt?.scope !== 'booking_access') {
+          actorId = decodedAt?.id || decodedAt?.userId || null;
+        }
+      } catch {
+        actorId = null;
+      }
+    }
+
+    if (actorId && mongoose.Types.ObjectId.isValid(actorId)) {
+      await User.updateOne({ _id: actorId }, { $inc: { tokenVersion: 1 } }).catch(() => {});
+    }
+
     clearAuthCookies(res);
     return res.json({ success: true, message: 'Logged out successfully.' });
   } catch (err) {
@@ -1987,23 +2043,34 @@ async function logoutUser(req, res) {
 async function getCurrentUser(req, res) {
   try {
     if (!req.user) {
-      return res.status(401).json({ error: 'Unauthorized' });
+      return res.status(401).json({ code: 'AUTH_REQUIRED', error: 'Unauthorized' });
     }
-    const user = await User.findById(req.user.id || req.user.userId);
+    const actorId = req.user.id || req.user.userId;
+    const user = actorId && mongoose.Types.ObjectId.isValid(actorId) ? await User.findById(actorId) : null;
+    if (!user) {
+      clearAuthCookies(res);
+      return res.status(401).json({
+        code: 'SESSION_USER_NOT_FOUND',
+        error: 'Your session has expired. Please sign in again.'
+      });
+    }
     return res.json({
       success: true,
-      user: user ? user.toSafeObject() : req.user
+      user: user.toSafeObject()
     });
   } catch (err) {
     return res.status(500).json({ error: err.message });
   }
 }
 
-function verifyJwtWithSecrets(token) {
+function verifyJwtWithSecrets(token, verifyOptions = {}) {
   try {
-    return jwt.verify(token, env.JWT_ACCESS_SECRET);
-  } catch {
-    return jwt.verify(token, JWT_SECRET);
+    return jwt.verify(token, env.JWT_ACCESS_SECRET, verifyOptions);
+  } catch (primaryErr) {
+    if (JWT_SECRET && JWT_SECRET !== env.JWT_ACCESS_SECRET) {
+      return jwt.verify(token, JWT_SECRET, verifyOptions);
+    }
+    throw primaryErr;
   }
 }
 
@@ -2066,18 +2133,39 @@ function requireAuth(roles = [], options = {}) {
 
       if (!decoded) {
         if (!tokenToVerify) {
-          return res.status(401).json({ error: 'Unauthorized: Sign-in required.' });
+          return res.status(401).json({ code: 'AUTH_REQUIRED', error: 'Unauthorized: Sign-in required.' });
         }
         try {
           decoded = verifyJwtWithSecrets(tokenToVerify);
-        } catch {
-          return res.status(401).json({ error: 'Invalid or expired session token.' });
+        } catch (verifyErr) {
+          return res.status(401).json({
+            code: verifyErr?.name === 'TokenExpiredError' ? 'TOKEN_EXPIRED' : 'TOKEN_INVALID',
+            error: 'Invalid or expired session token.'
+          });
         }
       }
 
       // Prevent booking-scoped tokens from ever touching non-booking endpoints
       if (decoded.scope === 'booking_access' && !allowBookingScope) {
-        return res.status(403).json({ error: 'Access denied: Please sign in to perform this action.' });
+        return res.status(403).json({
+          code: 'FORBIDDEN_BOOKING_SCOPE',
+          error: 'Access denied: Please sign in to perform this action.'
+        });
+      }
+
+      if (decoded.scope !== 'booking_access') {
+        const actorId = decoded.id || decoded.userId;
+        if (actorId && mongoose.Types.ObjectId.isValid(actorId)) {
+          const dbUser = await User.findById(actorId).select('tokenVersion role').lean();
+          const currentTv = Number.isFinite(dbUser?.tokenVersion) ? dbUser.tokenVersion : 0;
+          const tokenTv = Number.isInteger(decoded.tv) ? decoded.tv : 0;
+          if (!dbUser || tokenTv !== currentTv) {
+            return res.status(401).json({
+              code: 'SESSION_REVOKED',
+              error: 'Your session has expired. Please sign in again.'
+            });
+          }
+        }
       }
 
       // Normalize role
@@ -2090,7 +2178,10 @@ function requireAuth(roles = [], options = {}) {
       if (roles.length > 0) {
         const allowedRoles = roles.map(r => r === 'visitor' ? 'pilgrim' : r);
         if (!allowedRoles.includes(decoded.role)) {
-          return res.status(403).json({ error: 'Access denied: Insufficient privileges.' });
+          return res.status(403).json({
+            code: 'FORBIDDEN_ROLE',
+            error: 'Access denied: Insufficient privileges.'
+          });
         }
       }
 

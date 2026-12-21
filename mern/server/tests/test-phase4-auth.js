@@ -361,21 +361,32 @@ async function testPhase4() {
 
     // ── 4. TOKEN REFRESH ROTATION ───────────────────────────────────────────
     console.log('\n[Phase 4 Test 4] Testing Refresh Token rotation...');
-    const tokenToRefresh = interimData.refreshToken || adminLoginData.refreshToken;
+    if (interimData.refreshToken || adminLoginData.refreshToken) {
+      console.error('❌ Security leak: login JSON response exposed refreshToken instead of httpOnly cookie only');
+      failed = true;
+    }
+    const extractCookieValue = (res, name) => {
+      const cookies = typeof res.headers.getSetCookie === 'function'
+        ? res.headers.getSetCookie()
+        : [res.headers.get('set-cookie') || ''];
+      for (const raw of cookies) {
+        const m = String(raw).match(new RegExp(`(?:^|[,;\\s])${name}=([^;]+)`));
+        if (m) return m[1];
+      }
+      return null;
+    };
+    const tokenToRefresh = extractCookieValue(interimRes, 'refreshToken') || extractCookieValue(adminLoginRes, 'refreshToken');
     const refreshRes = await fetch(`${baseUrl}/auth/refresh`, {
       method: 'POST',
       headers: {
         'Content-Type': 'application/json',
         Cookie: `refreshToken=${tokenToRefresh}`
-      },
-      body: JSON.stringify({
-        refreshToken: tokenToRefresh
-      })
+      }
     });
 
     const refreshData = await refreshRes.json();
-    if (refreshRes.status === 200 && refreshData.token) {
-      console.log('✅ Refresh token successfully rotated and issued new access token');
+    if (refreshRes.status === 200 && refreshData.token && !refreshData.refreshToken) {
+      console.log('✅ Refresh token successfully rotated via httpOnly cookie without leaking refreshToken in JSON');
     } else {
       console.error('❌ Refresh token rotation failed:', refreshData);
       failed = true;

@@ -50,24 +50,44 @@ export default function AdminInsightsPage() {
     setLoading(true);
     setError('');
     try {
+      const capture = (p) => p.catch(err => ({ _err: err }));
       const [crowd, fairness, privacy, bookings, integrations] = await Promise.all([
-        insightsService.getCrowdInsight(dateStr).catch(err => ({ _err: err })),
-        insightsService.getFairnessInsight().catch(() => null),
-        insightsService.getPrivacyInsight(dateStr).catch(() => null),
-        insightsService.getBookingsInsight(dateStr).catch(() => null),
-        insightsService.getIntegrationsStatus().catch(() => null)
+        capture(insightsService.getCrowdInsight(dateStr)),
+        capture(insightsService.getFairnessInsight()),
+        capture(insightsService.getPrivacyInsight(dateStr)),
+        capture(insightsService.getBookingsInsight(dateStr)),
+        capture(insightsService.getIntegrationsStatus())
       ]);
 
-      if (crowd?._err && (crowd._err.status === 401 || crowd._err.status === 403)) {
+      const errors = [crowd, fairness, privacy, bookings, integrations]
+        .filter(r => r && r._err)
+        .map(r => r._err);
+
+      const auth401 = errors.find(e => e.status === 401);
+      const auth403 = errors.find(e => e.status === 403);
+
+      if (auth403) {
         setError('Access denied. Please sign in with a Staff or Admin account.');
         return;
       }
+      if (auth401) {
+        setError(auth401.message || 'Your session has expired. Please sign in again.');
+        return;
+      }
+      if (errors.length === 5) {
+        setError(errors[0].message || 'Unable to load admin insights.');
+        return;
+      } else if (errors.length > 0) {
+        setError(`Some metrics failed to load: ${errors[0].message}`);
+      }
 
       if (crowd && !crowd._err) setCrowdData(crowd);
-      if (fairness) setFairnessData(fairness);
-      if (privacy) setPrivacyData(privacy);
-      if (bookings) setBookingsData(bookings);
-      if (integrations?.integrations) setIntegrationsData(integrations.integrations);
+      if (fairness && !fairness._err) setFairnessData(fairness);
+      if (privacy && !privacy._err) setPrivacyData(privacy);
+      if (bookings && !bookings._err) setBookingsData(bookings);
+      if (integrations && !integrations._err && integrations.integrations) {
+        setIntegrationsData(integrations.integrations);
+      }
     } catch (err) {
       setError(err.message);
     } finally {
@@ -214,8 +234,10 @@ export default function AdminInsightsPage() {
                   </p>
                 )}
               </div>
-            ) : (
+            ) : loading ? (
               <Loader message="Loading crowd prediction..." />
+            ) : (
+              <p style={{ color: 'var(--ink-soft)', margin: 0 }}>Crowd prediction unavailable.</p>
             )}
           </div>
 
@@ -287,8 +309,10 @@ export default function AdminInsightsPage() {
                 )}
               </div>
             </div>
-          ) : (
+          ) : loading ? (
             <Loader message="Loading integrations..." />
+          ) : (
+            <p style={{ color: 'var(--ink-soft)', margin: 0 }}>Integration health data unavailable.</p>
           )}
         </section>
 
@@ -457,8 +481,10 @@ export default function AdminInsightsPage() {
                 />
               </p>
             </div>
-          ) : (
+          ) : loading ? (
             <Loader message="Loading fairness audit..." />
+          ) : (
+            <p style={{ color: 'var(--ink-soft)', margin: 0 }}>Fairness audit data unavailable.</p>
           )}
         </section>
 
@@ -473,8 +499,10 @@ export default function AdminInsightsPage() {
                 Calibrated Laplace noise protects group headcounts while retaining planner utility.
               </p>
             </div>
-          ) : (
+          ) : loading ? (
             <Loader message="Loading privacy metrics..." />
+          ) : (
+            <p style={{ color: 'var(--ink-soft)', margin: 0 }}>Privacy metrics unavailable.</p>
           )}
         </section>
       </div>
@@ -502,8 +530,10 @@ export default function AdminInsightsPage() {
               </div>
             ))
           )
-        ) : (
+        ) : loading ? (
           <Loader message="Loading bookings breakdown..." />
+        ) : (
+          <p style={{ color: 'var(--ink-soft)', margin: 0 }}>Bookings breakdown unavailable.</p>
         )}
       </section>
 

@@ -27,7 +27,10 @@ export default function FirstLoginPasswordBanner({ authUser, onPasswordUpdated }
       setCurrentPassword('');
       setNewPassword('');
       if (onPasswordUpdated && res.user) {
-        onPasswordUpdated(res.user);
+        onPasswordUpdated({
+          ...res.user,
+          ...(res.token ? { token: res.token } : {})
+        });
       }
     } catch (err) {
       setError(err.message || 'Unable to update password.');

@@ -90,7 +90,21 @@ export const authService = {
     });
   },
 
+  refreshSession() {
+    return apiRequest(API_ENDPOINTS.AUTH_REFRESH, {
+      method: 'POST',
+      skipAuthRefresh: true
+    });
+  },
+
+  getMe() {
+    return apiRequest(API_ENDPOINTS.AUTH_ME);
+  },
+
   logout() {
-    return apiRequest(API_ENDPOINTS.AUTH_LOGOUT, { method: 'POST' }).catch(() => {});
+    return apiRequest(API_ENDPOINTS.AUTH_LOGOUT, {
+      method: 'POST',
+      skipAuthRefresh: true
+    }).catch(() => {});
   }
 };

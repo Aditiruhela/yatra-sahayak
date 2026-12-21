@@ -7,11 +7,17 @@ import { useLanguage } from '../hooks/useLanguage';
 import PageContainer from '../components/layout/PageContainer';
 import FormField from '../components/common/FormField';
 
-export default function LoginPage({ onLoginSuccess, returnTo = 'book' }) {
+export default function LoginPage({
+  onLoginSuccess,
+  returnTo = 'book',
+  preserveReturn = false,
+  sessionMessage = '',
+  defaultRoleTab = null
+}) {
   const { copy } = useLanguage();
   const lp = copy.login || {};
 
-  const [roleTab, setRoleTab] = useState('pilgrim');
+  const [roleTab, setRoleTab] = useState(() => (defaultRoleTab === 'staff' ? 'staff' : 'pilgrim'));
   const [pilgrimMode, setPilgrimMode] = useState('interim'); // 'interim' | 'mobile_otp' | 'email_otp'
 
   // Auth provider capabilities (Phone.Email + Brevo quota/availability)
@@ -51,6 +57,12 @@ export default function LoginPage({ onLoginSuccess, returnTo = 'book' }) {
       setProvidersLoading(false);
     }
   }, []);
+
+  useEffect(() => {
+    if (defaultRoleTab === 'staff' || defaultRoleTab === 'pilgrim') {
+      setRoleTab(defaultRoleTab);
+    }
+  }, [defaultRoleTab]);
 
   useEffect(() => {
     loadProviders();
@@ -238,7 +250,8 @@ export default function LoginPage({ onLoginSuccess, returnTo = 'book' }) {
       const res = await authService.loginStaff(staffUsername.trim(), staffPassword);
       setSuccessMessage('Staff sign in successful!');
       if (onLoginSuccess) {
-        onLoginSuccess(res.token, res.user, res.user.role === 'admin' ? 'insights' : 'checkin');
+        const intended = preserveReturn && returnTo && returnTo !== 'home' && returnTo !== 'login' ? returnTo : null;
+        onLoginSuccess(res.token, res.user, intended || (res.user.role === 'admin' ? 'insights' : 'checkin'));
       }
     } catch (err) {
       setErrorMessage(err.message || 'Invalid credentials.');
@@ -277,7 +290,11 @@ export default function LoginPage({ onLoginSuccess, returnTo = 'book' }) {
         </button>
       </div>
 
-      {errorMessage && <div className="error-banner">{errorMessage}</div>}
+      {(errorMessage || sessionMessage) && (
+        <div className="error-banner" role="alert">
+          {errorMessage || sessionMessage}
+        </div>
+      )}
       {successMessage && <div className="success-banner">{successMessage}</div>}
 
       {roleTab === 'pilgrim' && (

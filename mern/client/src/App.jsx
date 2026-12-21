@@ -1,4 +1,4 @@
-import React, { useState, Suspense, lazy } from 'react';
+import React, { useState, Suspense, lazy, useRef, useCallback, useEffect } from 'react';
 import { ROUTES } from './constants/appConfig';
 import { useAuth } from './hooks/useAuth';
 import Navbar from './components/layout/Navbar';
@@ -38,12 +38,42 @@ function AccessDenied({ title, message, onLoginClick }) {
 export default function App() {
   const [activePage, setActivePage] = useState(ROUTES.HOME);
   const [returnPage, setReturnPage] = useState(ROUTES.HOME);
+  const [preserveReturnPage, setPreserveReturnPage] = useState(false);
   const [preselectedDate, setPreselectedDate] = useState('');
-  const { authUser, isStaffOrAdmin, isAdmin, loginUser, updateAuthUser, logoutUser } = useAuth();
+  const activePageRef = useRef(activePage);
+  useEffect(() => {
+    activePageRef.current = activePage;
+  }, [activePage]);
+
+  const handleSessionExpired = useCallback(() => {
+    const current = activePageRef.current;
+    if (current && current !== ROUTES.LOGIN) {
+      setReturnPage(current);
+      setPreserveReturnPage(true);
+    }
+    setActivePage(ROUTES.LOGIN);
+    window.scrollTo({ top: 0, behavior: 'smooth' });
+  }, []);
+
+  const {
+    authUser,
+    isStaffOrAdmin,
+    isAdmin,
+    sessionExpiredMessage,
+    expiredRoleHint,
+    clearSessionExpiredMessage,
+    loginUser,
+    updateAuthUser,
+    logoutUser
+  } = useAuth({ onSessionExpired: handleSessionExpired });
 
   const navigateTo = (page) => {
     if (page === ROUTES.LOGIN) {
       setReturnPage(activePage);
+      setPreserveReturnPage(false);
+    } else if (activePage === ROUTES.LOGIN) {
+      clearSessionExpiredMessage();
+      setPreserveReturnPage(false);
     }
     if (page !== ROUTES.BOOK) {
       setPreselectedDate('');
@@ -60,17 +90,20 @@ export default function App() {
 
   const handleLoginSuccess = (token, user, customReturnPage) => {
     const nextRoute = loginUser(token, user, customReturnPage || returnPage || ROUTES.HOME);
+    setPreserveReturnPage(false);
     setActivePage(nextRoute);
   };
 
   const handleLogout = () => {
     const homeRoute = logoutUser();
     setReturnPage(homeRoute);
+    setPreserveReturnPage(false);
     setActivePage(homeRoute);
   };
 
   const openLoginWithReturn = (targetRoute) => {
     setReturnPage(targetRoute);
+    setPreserveReturnPage(true);
     setActivePage(ROUTES.LOGIN);
   };
 
@@ -151,7 +184,15 @@ export default function App() {
         </Suspense>
 
         {activePage === ROUTES.LOGIN && (
-          <LoginPage onLoginSuccess={handleLoginSuccess} returnTo={returnPage} />
+          <LoginPage
+            onLoginSuccess={handleLoginSuccess}
+            returnTo={returnPage}
+            preserveReturn={preserveReturnPage}
+            sessionMessage={sessionExpiredMessage}
+            defaultRoleTab={
+              expiredRoleHint === 'admin' || expiredRoleHint === 'staff' ? 'staff' : null
+            }
+          />
         )}
       </main>
 

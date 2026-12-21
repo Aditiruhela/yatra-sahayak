@@ -23,7 +23,8 @@ function generateRandomCode() {
 
 async function bookAtCounter(req, res) {
   try {
-    const { familyName, leadPhone, visitDate, slotId, memberCount, memberNames } = req.body;
+    const { familyName, leadPhone, visitDate, slotId, memberCount, memberNames, idempotencyKey } = req.body;
+    const cleanIdempotencyKey = String(idempotencyKey || req.headers['x-idempotency-key'] || '').trim() || null;
 
     if (!familyName || !visitDate || !slotId) {
       return res.status(400).json({ error: 'Family name, date aur slot zaroori hain.' });
@@ -35,6 +36,23 @@ async function bookAtCounter(req, res) {
     const n = parseInt(memberCount, 10) || (Array.isArray(memberNames) ? memberNames.length : 1);
     if (n < 1 || n > 15) {
       return res.status(400).json({ error: 'Group size 1 se 15 ke beech hona chahiye.' });
+    }
+
+    if (cleanIdempotencyKey) {
+      const existingFamily = await Family.findOne({ idempotencyKey: cleanIdempotencyKey }).lean();
+      if (existingFamily && existingFamily.bookings?.[0]) {
+        const existingBk = existingFamily.bookings[0];
+        return res.status(200).json({
+          success: true,
+          idempotentReplay: true,
+          familyCode: existingFamily.familyCode,
+          bookingId: existingBk.bookingId,
+          visitDate: existingBk.visitDate,
+          slotId: existingBk.slotId,
+          headcount: (existingFamily.members || []).length || n,
+          channel: 'counter'
+        });
+      }
     }
 
     const kolkata = getKolkataTime();
@@ -103,24 +121,46 @@ async function bookAtCounter(req, res) {
       counterPinHash = await hashAccessPin(checkPin.clean);
     }
 
-    await Family.create({
-      familyCode,
-      familyName: familyName.trim(),
-      leadPhone: (leadPhone || 'Counter-WalkIn').trim(),
-      accessPin: null,
-      accessPinHash: counterPinHash,
-      members,
-      bookings: [{
-        bookingId,
-        visitDate,
-        slotId,
-        channel: 'counter',
-        status: 'confirmed',
-        checkStatus: null,
-        bookedAt: new Date().toISOString()
-      }],
-      source: 'counter'
-    });
+    try {
+      await Family.create({
+        familyCode,
+        familyName: familyName.trim(),
+        leadPhone: (leadPhone || 'Counter-WalkIn').trim(),
+        accessPin: null,
+        accessPinHash: counterPinHash,
+        ...(cleanIdempotencyKey ? { idempotencyKey: cleanIdempotencyKey } : {}),
+        members,
+        bookings: [{
+          bookingId,
+          visitDate,
+          slotId,
+          channel: 'counter',
+          status: 'confirmed',
+          checkStatus: null,
+          bookedAt: new Date().toISOString()
+        }],
+        source: 'counter'
+      });
+    } catch (createErr) {
+      const isIdemDup = createErr?.code === 11000 && String(createErr.message).includes('idempotencyKey') && cleanIdempotencyKey;
+      if (isIdemDup) {
+        await Slot.updateOne({ slotKey, counterBookedCount: { $gte: n } }, { $inc: { counterBookedCount: -n } }).catch(() => {});
+        const replay = await Family.findOne({ idempotencyKey: cleanIdempotencyKey }).lean();
+        if (replay && replay.bookings?.[0]) {
+          return res.status(200).json({
+            success: true,
+            idempotentReplay: true,
+            familyCode: replay.familyCode,
+            bookingId: replay.bookings[0].bookingId,
+            visitDate: replay.bookings[0].visitDate,
+            slotId: replay.bookings[0].slotId,
+            headcount: (replay.members || []).length || n,
+            channel: 'counter'
+          });
+        }
+      }
+      throw createErr;
+    }
 
     return res.status(201).json({
       success: true,

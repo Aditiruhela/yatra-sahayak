@@ -17,6 +17,9 @@ export default function CounterBookingPage({ authUser }) {
   const [loading, setLoading] = useState(false);
   const [errorMessage, setErrorMessage] = useState('');
   const [confirmedPass, setConfirmedPass] = useState(null);
+  const [idempotencyKey, setIdempotencyKey] = useState(
+    () => `cnt-${Date.now()}-${Math.random().toString(36).slice(2, 8)}`
+  );
 
   const loadSlots = useCallback(async (dateStr) => {
     try {
@@ -45,9 +48,11 @@ export default function CounterBookingPage({ authUser }) {
         leadPhone: leadPhone.trim() || 'Counter-WalkIn',
         visitDate,
         slotId: selectedSlotId,
-        memberCount: parseInt(memberCount, 10)
+        memberCount: parseInt(memberCount, 10),
+        idempotencyKey
       });
       setConfirmedPass(data);
+      setIdempotencyKey(`cnt-${Date.now()}-${Math.random().toString(36).slice(2, 8)}`);
       setFamilyName('');
       setLeadPhone('');
       setMemberCount(1);
