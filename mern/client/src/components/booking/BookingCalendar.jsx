@@ -18,7 +18,7 @@ const DATA_STATUS_LABEL = {
   incomplete: 'Incomplete Festival Estimate'
 };
 
-export default function BookingCalendar({ selectedDate, onSelectDate }) {
+export default function BookingCalendar({ selectedDate, onSelectDate, onSelectedDayInfo }) {
   const { copy } = useLanguage();
   const calCopy = copy.booking?.calendar || {};
   const today = new Date();
@@ -75,6 +75,12 @@ export default function BookingCalendar({ selectedDate, onSelectDate }) {
 
   const firstDayOfWeek = new Date(currentYear, currentMonth - 1, 1).getDay();
   const selectedDayInfo = (calendarData?.days || []).find(d => d.dateStr === selectedDate);
+
+  useEffect(() => {
+    if (onSelectedDayInfo) {
+      onSelectedDayInfo(selectedDayInfo || null);
+    }
+  }, [selectedDayInfo, onSelectedDayInfo]);
 
   return (
     <div>

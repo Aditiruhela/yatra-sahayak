@@ -37,6 +37,7 @@ const serverSuites = [
   { name: 'Phase 3: Booking Core & Concurrency', file: 'test-phase3-booking-core.js' },
   { name: 'Phase 4: Auth & Roles Isolation', file: 'test-phase4-auth.js' },
   { name: 'Phase 4B: Dual-Channel OTP Auth (Phone.Email + Brevo)', file: 'test-dual-otp-auth.js' },
+  { name: 'Phase 4C: Booking Wizard, Cookie Conflict & PIN Hardening', file: 'test-booking-auth-pin-regression.js' },
   { name: 'Phase 5: Gate Check-in & HMAC QR', file: 'test-phase5-checkin.js' },
   { name: 'Phase 6: Integrations & AI Guardrails', file: 'test-phase6-integrations.js' },
   { name: 'Assistant Security & Grounded Suite', file: 'test-assistant-security.js' },

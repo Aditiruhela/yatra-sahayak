@@ -9,6 +9,7 @@ const {
   getKolkataTime
 } = require('../services/slotsEngine');
 const { ensureSlotDocument, resolveEffectiveSlotLimits } = require('./bookingController');
+const { hashAccessPin, validatePinFormat } = require('../services/pinSecurityService');
 
 const CODE_CHARS = 'ABCDEFGHJKLMNPQRSTUVWXYZ23456789';
 
@@ -92,11 +93,22 @@ async function bookAtCounter(req, res) {
       ? memberNames.map(name => ({ name: String(name).trim(), hasPhone: false }))
       : Array.from({ length: n }, (_, i) => ({ name: `${familyName} Sadasya ${i + 1}`, hasPhone: false }));
 
+    const rawCounterPin = req.body.accessPin != null ? String(req.body.accessPin).trim() : '';
+    let counterPinHash = null;
+    if (rawCounterPin) {
+      const checkPin = validatePinFormat(rawCounterPin, { disallowWeak: true });
+      if (!checkPin.valid) {
+        return res.status(400).json({ error: checkPin.error });
+      }
+      counterPinHash = await hashAccessPin(checkPin.clean);
+    }
+
     await Family.create({
       familyCode,
       familyName: familyName.trim(),
       leadPhone: (leadPhone || 'Counter-WalkIn').trim(),
-      accessPin: '0000',
+      accessPin: null,
+      accessPinHash: counterPinHash,
       members,
       bookings: [{
         bookingId,

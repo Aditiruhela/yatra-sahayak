@@ -9,7 +9,7 @@ export const HELP_FAQS = [
     id: 'faq-find-pass',
     question: 'Where can I view or cancel my booked pass?',
     answer:
-      'Go to "My Bookings" and verify using either your registered 10-digit mobile number + 4-digit Access PIN (default 1234 unless changed) or your 6-character Family Code. You can also sign in with Mobile OTP for automatic pass loading.'
+      'Go to "My Bookings" and either sign in with Email/Mobile OTP for automatic pass loading, or use "Find an existing booking" with your registered 10-digit mobile number or 6-character Family Code and the Access PIN created during booking.'
   },
   {
     id: 'faq-counter',

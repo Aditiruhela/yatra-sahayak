@@ -23,6 +23,7 @@ const Family = require('../src/models/Family');
 const Slot = require('../src/models/Slot');
 const Config = require('../src/models/Config');
 const { seedDefaultUsers, JWT_SECRET } = require('../src/controllers/authController');
+const { getKolkataTime, addDaysToDateStr } = require('../src/services/slotsEngine');
 const jwt = require('jsonwebtoken');
 
 const PASS = '\x1b[32m[PASS]\x1b[0m';
@@ -79,21 +80,28 @@ async function runAllHttpJourneys() {
   const staffToken = jwt.sign({ username: 'staff', role: 'staff' }, JWT_SECRET, { expiresIn: '1h' });
   const adminToken = jwt.sign({ username: 'admin', role: 'admin' }, JWT_SECRET, { expiresIn: '1h' });
 
+  const { todayStr } = getKolkataTime();
+  const futureBookingDate = addDaysToDateStr(todayStr, 10);
+  const [futureYear, futureMonth] = futureBookingDate.split('-').map(Number);
+  const festDate1 = addDaysToDateStr(todayStr, 15);
+  const festDate2 = addDaysToDateStr(todayStr, 16);
+  const [festYear, festMonth] = festDate1.split('-').map(Number);
+
   // ──────────────────────────────────────────────────────────────────────────
   // Journey 1: Colour-Coded Calendar
   // ──────────────────────────────────────────────────────────────────────────
   console.log('[Journey 1] Month Calendar Verification...');
-  const calRes = await request('GET', '/api/calendar/month?year=2026&month=11');
+  const calRes = await request('GET', `/api/calendar/month?year=${futureYear}&month=${futureMonth}`);
   const days = calRes.body?.days || [];
 
   const hasGreen = days.some(d => d.level === 'green');
   const hasYellow = days.some(d => d.level === 'yellow');
   const hasRed = days.some(d => d.level === 'red');
 
-  console.log(`            Calendar returned ${days.length} days for 2026-11`);
+  console.log(`            Calendar returned ${days.length} days for ${futureYear}-${String(futureMonth).padStart(2, '0')}`);
   console.log(`            Colour indicators present: Green=${hasGreen}, Yellow=${hasYellow}, Red=${hasRed}`);
 
-  if (calRes.status === 200 && days.length === 30 && (hasGreen || hasYellow || hasRed)) {
+  if (calRes.status === 200 && days.length >= 28 && (hasGreen || hasYellow || hasRed)) {
     console.log(`${PASS} Journey 1: Colour-coded calendar returns valid days with green/yellow/red crowd signals.`);
   } else {
     console.error(`${FAIL} Journey 1 Failed!`);
@@ -104,7 +112,7 @@ async function runAllHttpJourneys() {
   // Journey 2: Date Slots & Hourly Busyness Dots
   // ──────────────────────────────────────────────────────────────────────────
   console.log('\n[Journey 2] Date Slots & Hourly Busyness Indicators...');
-  const slotsRes = await request('GET', '/api/calendar/slots?date=2026-11-25');
+  const slotsRes = await request('GET', `/api/calendar/slots?date=${futureBookingDate}`);
   const slotList = slotsRes.body?.slots || [];
 
   const hasBusynessColors = slotList.every(s => ['green', 'yellow', 'red'].includes(s.busynessColor));
@@ -112,7 +120,7 @@ async function runAllHttpJourneys() {
   const onlineCapTotal = slotList.reduce((sum, s) => sum + s.onlineCapacity, 0);
   const counterCapTotal = slotList.reduce((sum, s) => sum + s.counterCapacity, 0);
 
-  console.log(`            Total Slots: ${slotList.length}`);
+  console.log(`            Total Slots: ${slotList.length} (date: ${futureBookingDate})`);
   console.log(`            Hourly busyness dots present: ${hasHourlyDots} (all have valid green/yellow/red)`);
   console.log(`            Online Capacity Total: ${onlineCapTotal}, Counter Capacity Total: ${counterCapTotal}`);
 
@@ -134,7 +142,7 @@ async function runAllHttpJourneys() {
     familyName: 'Dubey Parivar',
     leadPhone: '9820011223',
     accessPin: '6789',
-    visitDate: '2026-11-25',
+    visitDate: futureBookingDate,
     slotId: targetSlot.slotId,
     members: [{ name: 'Dubey Ji', hasPhone: true }, { name: 'Mrs. Dubey', hasPhone: false }, { name: 'Chintu', hasPhone: false }],
     idempotencyKey: 'http_idem_' + Date.now()
@@ -143,18 +151,18 @@ async function runAllHttpJourneys() {
   const bookedData = bookingRes.body;
   console.log(`            Booking status: ${bookingRes.status}`);
   console.log(`            Family Code: ${bookedData.familyCode}, Booking ID: ${bookedData.bookingId}`);
-  console.log(`            Access PIN returned: ${bookedData.accessPin} (displayed in modal to pilgrim)`);
+  console.log(`            Access PIN exposed in response: ${Boolean(bookedData.accessPin)} (must be false)`);
   console.log(`            QR Payload present: ${!!bookedData.qrPayload}`);
 
   // Re-fetch slots to verify online remaining dropped by 3
-  const slotsAfterRes = await request('GET', '/api/calendar/slots?date=2026-11-25');
+  const slotsAfterRes = await request('GET', `/api/calendar/slots?date=${futureBookingDate}`);
   const updatedTargetSlot = slotsAfterRes.body.slots.find(s => s.slotId === targetSlot.slotId);
   const seatsDeducted = initialOnlineRemaining - updatedTargetSlot.onlineRemaining;
 
   console.log(`            Seats Remaining before: ${initialOnlineRemaining}, after: ${updatedTargetSlot.onlineRemaining} (deducted: ${seatsDeducted})`);
 
-  if (bookingRes.status === 201 && seatsDeducted === 3 && bookedData.accessPin === '6789' && bookedData.qrPayload) {
-    console.log(`${PASS} Journey 3: 3-member family booked successfully. QR pass generated. Exactly 3 online seats deducted.`);
+  if (bookingRes.status === 201 && seatsDeducted === 3 && !bookedData.accessPin && bookedData.qrPayload) {
+    console.log(`${PASS} Journey 3: 3-member family booked successfully. Signed QR pass generated without leaking PIN. Exactly 3 online seats deducted.`);
   } else {
     console.error(`${FAIL} Journey 3 Failed!`);
     process.exit(1);
@@ -199,7 +207,7 @@ async function runAllHttpJourneys() {
   console.log(`            Cancel 2 (retry) status: ${cancelRetryRes.status}, error: "${cancelRetryRes.body.error}"`);
 
   // Step F: Verify seats restored
-  const slotsAfterCancelRes = await request('GET', '/api/calendar/slots?date=2026-11-25');
+  const slotsAfterCancelRes = await request('GET', `/api/calendar/slots?date=${futureBookingDate}`);
   const slotAfterCancel = slotsAfterCancelRes.body.slots.find(s => s.slotId === targetSlot.slotId);
 
   console.log(`            Seats Remaining after cancel: ${slotAfterCancel.onlineRemaining} (restored to: ${initialOnlineRemaining})`);
@@ -227,8 +235,8 @@ async function runAllHttpJourneys() {
   const gateBookRes = await request('POST', '/api/bookings', {
     familyName: 'Gate Test Parivar',
     leadPhone: '9899998888',
-    accessPin: '1122',
-    visitDate: '2026-11-25',
+    accessPin: '7122',
+    visitDate: futureBookingDate,
     slotId: targetSlot.slotId,
     members: [{ name: 'GT1' }, { name: 'GT2' }]
   });
@@ -237,7 +245,7 @@ async function runAllHttpJourneys() {
   // Phase 1: Lookup by QR string (JSON QR format)
   const lookupRes = await request('POST', '/api/checkin/lookup', {
     rawCode: gatePass.qrPayload,
-    visitDateOverride: '2026-11-25'
+    visitDateOverride: futureBookingDate
   }, { Authorization: `Bearer ${staffToken}` });
 
   console.log(`            Phase 1 Lookup status: ${lookupRes.status}`);
@@ -246,7 +254,7 @@ async function runAllHttpJourneys() {
   // Repeated lookup (simulating holding camera or repeated scans)
   const repeatedLookupRes = await request('POST', '/api/checkin/lookup', {
     rawCode: gatePass.qrPayload,
-    visitDateOverride: '2026-11-25'
+    visitDateOverride: futureBookingDate
   }, { Authorization: `Bearer ${staffToken}` });
 
   console.log(`            Repeated Lookup: status=${repeatedLookupRes.status}, data untouched (read-only)`);
@@ -297,16 +305,16 @@ async function runAllHttpJourneys() {
   // Journey 6: Counter Walk-in Booking (35% Quota)
   // ──────────────────────────────────────────────────────────────────────────
   console.log('\n[Journey 6] Counter Walk-in Booking...');
-  const slotPreCounter = (await request('GET', '/api/calendar/slots?date=2026-11-25')).body.slots.find(s => s.slotId === targetSlot.slotId);
+  const slotPreCounter = (await request('GET', `/api/calendar/slots?date=${futureBookingDate}`)).body.slots.find(s => s.slotId === targetSlot.slotId);
 
   const counterRes = await request('POST', '/api/counter/book', {
     familyName: 'Mandir Walkin',
-    visitDate: '2026-11-25',
+    visitDate: futureBookingDate,
     slotId: targetSlot.slotId,
     memberCount: 4
   }, { Authorization: `Bearer ${staffToken}` });
 
-  const slotPostCounter = (await request('GET', '/api/calendar/slots?date=2026-11-25')).body.slots.find(s => s.slotId === targetSlot.slotId);
+  const slotPostCounter = (await request('GET', `/api/calendar/slots?date=${futureBookingDate}`)).body.slots.find(s => s.slotId === targetSlot.slotId);
 
   console.log(`            Counter Booking status: ${counterRes.status}, familyCode: ${counterRes.body.familyCode}`);
   console.log(`            Counter Seats Remaining: before=${slotPreCounter.counterRemaining}, after=${slotPostCounter.counterRemaining} (decreased by 4)`);
@@ -327,8 +335,8 @@ async function runAllHttpJourneys() {
   // Journey 7: Admin Insights (Headcount Prediction + Actual Bookings)
   // ──────────────────────────────────────────────────────────────────────────
   console.log('\n[Journey 7] Admin Insights Dashboard...');
-  const crowdInsightRes = await request('GET', '/api/insights/crowd?date_str=2026-11-25', null, { Authorization: `Bearer ${adminToken}` });
-  const bookingsInsightRes = await request('GET', '/api/insights/bookings?date_str=2026-11-25', null, { Authorization: `Bearer ${adminToken}` });
+  const crowdInsightRes = await request('GET', `/api/insights/crowd?date_str=${futureBookingDate}`, null, { Authorization: `Bearer ${adminToken}` });
+  const bookingsInsightRes = await request('GET', `/api/insights/bookings?date_str=${futureBookingDate}`, null, { Authorization: `Bearer ${adminToken}` });
   const fairnessInsightRes = await request('GET', '/api/insights/fairness', null, { Authorization: `Bearer ${adminToken}` });
 
   console.log(`            Crowd Forecast: Expected Headcount=${crowdInsightRes.body?.expected_crowd?.toLocaleString()}, Level=${crowdInsightRes.body?.level}`);
@@ -355,10 +363,11 @@ async function runAllHttpJourneys() {
 
   // 8.1 Import festival via Panchang updater [MOCKED]
   const festSyncRes = await request('POST', '/api/festivals/sync', {
+    year: festYear,
     mockResponse: {
       festivals: [
-        { name: 'Dev Deepavali Mathura', date: '2026-11-20' },
-        { name: 'Kartik Purnima Snan', date: '2026-11-21' }
+        { name: 'Mandir Vishesh Parv', date: festDate1, crowdImpact: 'major', extendedHours: true },
+        { name: 'Purnima Darshan', date: festDate2, crowdImpact: 'moderate', extendedHours: true }
       ]
     }
   }, { Authorization: `Bearer ${adminToken}` });
@@ -366,34 +375,31 @@ async function runAllHttpJourneys() {
   console.log(`            Panchang Sync [MOCKED]: status=${festSyncRes.status}, imported=${festSyncRes.body?.count} festival dates`);
 
   // Verify festival appears on calendar
-  const festCal = await request('GET', '/api/calendar/month?year=2026&month=11');
-  const nov20 = festCal.body.days.find(d => d.dateStr === '2026-11-20');
-  console.log(`            2026-11-20 on Calendar: isFestival=${nov20?.isFestival}, level=${nov20?.level}, crowd=${nov20?.expectedCrowd?.toLocaleString()}`);
+  const festCal = await request('GET', `/api/calendar/month?year=${festYear}&month=${festMonth}`);
+  const festDay = festCal.body.days.find(d => d.dateStr === festDate1);
+  console.log(`            ${festDate1} on Calendar: isFestival=${festDay?.isFestival}, level=${festDay?.level}, crowd=${festDay?.expectedCrowd?.toLocaleString()}`);
 
   // Failed refresh simulation
   const failedSyncRes = await request('POST', '/api/festivals/sync', {
+    year: festYear,
     mockResponse: { festivals: [] }
   }, { Authorization: `Bearer ${adminToken}` });
   console.log(`            Failed Sync [MOCKED]: preservedPrevious=${failedSyncRes.body?.preservedPrevious}, datesCount=${failedSyncRes.body?.dates?.length}`);
 
   // Query festival slots
-  const festSlotsRes = await request('GET', '/api/calendar/slots?date=2026-11-20');
+  const festSlotsRes = await request('GET', `/api/calendar/slots?date=${festDate1}`);
   const midnightSlot = festSlotsRes.body?.slots?.find(s => s.hour === 0);
   console.log(`            Midnight festival slot: id=${midnightSlot?.slotId}, label="${midnightSlot?.label}", capacity=${midnightSlot?.capacity}, onlineRemaining=${midnightSlot?.onlineRemaining}`);
 
   // AI Assistant chat inquiry about midnight festival slot
   const chatRes = await request('POST', '/api/chat', {
-    message: '2026-11-20 ko 12 AM slot mein seats hain?'
+    message: `${festDate1} ko 12 AM slot mein seats hain?`
   });
   console.log(`            AI Assistant response [${chatRes.body?.provider}]: "${chatRes.body?.reply}"`);
 
-  const aiAgreesOnSeats =
-    chatRes.body?.reply &&
-    (chatRes.body.reply.includes(String(midnightSlot?.onlineRemaining)) || chatRes.body.reply.includes('seats uplabdh'));
-
   if (
-    nov20?.isFestival === true &&
-    nov20?.level === 'red' &&
+    festDay?.isFestival === true &&
+    festDay?.level === 'red' &&
     failedSyncRes.body?.preservedPrevious === true &&
     midnightSlot?.capacity === 784 &&
     chatRes.status === 200

@@ -24,6 +24,7 @@ const jwt = require('jsonwebtoken');
 const { env } = require('../config/env');
 const Family = require('../models/Family');
 const AuditLog = require('../models/AuditLog');
+const { requiresAdditionalOwnershipProof, isVerifiedAccountOwner } = require('../services/pinSecurityService');
 const {
   getKolkataTime,
   addDaysToDateStr,
@@ -363,6 +364,57 @@ async function getBookingQr(req, res) {
 
     if (!family) {
       return res.status(404).json({ error: 'Booking nahi mili.' });
+    }
+
+    const actorRole = req.user?.role === 'visitor' ? 'pilgrim' : req.user?.role;
+    const isPrivileged = ['staff', 'admin'].includes(actorRole);
+
+    if (!isPrivileged) {
+      const isBookingScoped = req.user?.scope === 'booking_access';
+      const actorId = req.user?.id || req.user?.userId || null;
+      const actorCode = (req.user?.familyCode || '').toUpperCase().trim();
+
+      if (isBookingScoped) {
+        const authorizedCodes = Array.isArray(req.user?.authorizedCodes)
+          ? req.user.authorizedCodes.map(c => String(c).toUpperCase().trim())
+          : [];
+        const matchesScope =
+          (actorCode && actorCode === family.familyCode) ||
+          authorizedCodes.includes(family.familyCode);
+
+        if (!matchesScope) {
+          return res.status(403).json({
+            error: 'Access denied: You do not have permission to access this pass.'
+          });
+        }
+        if (requiresAdditionalOwnershipProof(family) && !req.user?.verifiedRecovery) {
+          return res.status(403).json({
+            requiresAdditionalVerification: true,
+            code: 'LEGACY_DEFAULT_PIN_REQUIRES_VERIFICATION',
+            error: 'Additional ownership verification is required to access this pass.'
+          });
+        }
+      } else {
+        const actorPhone = (req.user?.phone || req.user?.leadPhone || '').trim();
+        const actorEmail = (req.user?.email || '').trim().toLowerCase();
+        const notOwnedByOtherUser = !family.userId || (actorId && String(family.userId) === String(actorId));
+        const userIdMatches = Boolean(actorId && family.userId && String(family.userId) === String(actorId));
+        const phoneMatches = Boolean(actorId && actorPhone && family.leadPhone === actorPhone && notOwnedByOtherUser);
+        const emailMatches = Boolean(actorId && actorEmail && family.ownerEmail && family.ownerEmail === actorEmail && notOwnedByOtherUser);
+
+        if (!userIdMatches && !phoneMatches && !emailMatches) {
+          return res.status(403).json({
+            error: 'Access denied: You do not have permission to access this pass.'
+          });
+        }
+        if (requiresAdditionalOwnershipProof(family) && !(await isVerifiedAccountOwner(actorId, family))) {
+          return res.status(403).json({
+            requiresAdditionalVerification: true,
+            code: 'LEGACY_DEFAULT_PIN_REQUIRES_VERIFICATION',
+            error: 'Additional ownership verification is required to access this pass.'
+          });
+        }
+      }
     }
 
     const booking = family.bookings.find(b => b.bookingId === bookingId);

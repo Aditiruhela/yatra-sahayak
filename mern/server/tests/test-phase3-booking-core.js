@@ -81,6 +81,7 @@ async function testPhase3() {
       body: JSON.stringify({
         familyName: 'Racer A Parivar',
         leadPhone: '9876500011',
+        accessPin: '4829',
         visitDate: testDate,
         slotCode: testSlotCode,
         members: [{ name: 'Racer A' }]
@@ -93,6 +94,7 @@ async function testPhase3() {
       body: JSON.stringify({
         familyName: 'Racer B Parivar',
         leadPhone: '9876500012',
+        accessPin: '4829',
         visitDate: testDate,
         slotCode: testSlotCode,
         members: [{ name: 'Racer B' }]
@@ -145,7 +147,7 @@ async function testPhase3() {
     const verifyRes = await fetch(`${baseUrl}/auth/visitor-verify`, {
       method: 'POST',
       headers: { 'Content-Type': 'application/json' },
-      body: JSON.stringify({ familyCode, accessPin: '1234' })
+      body: JSON.stringify({ familyCode, accessPin: '4829' })
     });
     const verifyData = await verifyRes.json();
     const visitorToken = verifyData.token;
@@ -219,6 +221,7 @@ async function testPhase3() {
       body: JSON.stringify({
         familyName: 'MultiBooking Family 1',
         leadPhone: sharedPhone,
+        accessPin: '4829',
         visitDate: '2028-11-01',
         slotCode: 'n_slot1',
         members: [{ name: 'Member A' }]
@@ -230,13 +233,29 @@ async function testPhase3() {
       body: JSON.stringify({
         familyName: 'MultiBooking Family 2',
         leadPhone: sharedPhone,
+        accessPin: '4829',
         visitDate: '2028-11-02',
         slotCode: 'n_slot2',
         members: [{ name: 'Member B' }]
       })
     });
 
-    const myBookingsRes = await fetch(`${baseUrl}/bookings/my?phone=${sharedPhone}`);
+    const unauthMyRes = await fetch(`${baseUrl}/bookings/my?phone=${sharedPhone}`);
+    if (unauthMyRes.status !== 401) {
+      console.error(`❌ Expected 401 for unauthenticated /bookings/my, got ${unauthMyRes.status}`);
+      failed = true;
+    }
+
+    const myVerifyRes = await fetch(`${baseUrl}/auth/visitor-verify`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ phone: sharedPhone, accessPin: '4829' })
+    });
+    const myVerifyData = await myVerifyRes.json();
+
+    const myBookingsRes = await fetch(`${baseUrl}/bookings/my?phone=${sharedPhone}`, {
+      headers: { Authorization: `Bearer ${myVerifyData.bookingAccessToken || myVerifyData.token}` }
+    });
     const myBookingsData = await myBookingsRes.json();
 
     if (myBookingsRes.status === 200 && myBookingsData.families.length >= 2) {

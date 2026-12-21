@@ -26,9 +26,14 @@ export function validateEmail(email, isRequired = false) {
   return { valid: true, error: '' };
 }
 
-export function validateAccessPin(pin) {
+const WEAK_PINS = new Set(['0000', '1234', '00000', '12345', '000000', '123456', '654321']);
+
+export function validateAccessPin(pin, { required = false, disallowWeak = false } = {}) {
   const cleaned = String(pin || '').trim();
   if (!cleaned) {
+    if (required) {
+      return { valid: false, error: 'Please enter a 4 to 6 digit Access PIN.' };
+    }
     return { valid: true, error: '' };
   }
   if (
@@ -36,7 +41,13 @@ export function validateAccessPin(pin) {
     cleaned.length > VALIDATION_RULES.PIN_MAX_LENGTH ||
     !/^\d+$/.test(cleaned)
   ) {
-    return { valid: false, error: 'Access PIN must be 4 to 6 digits.' };
+    return { valid: false, error: 'Access PIN must be 4 to 6 numeric digits.' };
+  }
+  if (disallowWeak && (WEAK_PINS.has(cleaned) || /^(\d)\1+$/.test(cleaned))) {
+    return {
+      valid: false,
+      error: 'Please choose a personal 4 to 6 digit PIN instead of common defaults like 1234 or repeated digits.'
+    };
   }
   return { valid: true, error: '' };
 }
@@ -98,14 +109,38 @@ export function validateOtp(otp) {
   return { valid: true, error: '' };
 }
 
-export function validateBookingSubmission({
+export function validateBookingStep1({ selectedDate, selectedSlot, todayStr }) {
+  const errors = {};
+  const dateCheck = validateBookingDate(selectedDate, todayStr);
+  if (!dateCheck.valid) {
+    errors.visitDate = dateCheck.error;
+  }
+
+  if (!selectedSlot) {
+    errors.slot = 'Please select an available darshan time slot.';
+  } else if (
+    selectedSlot.status === 'full' ||
+    selectedSlot.isClosed ||
+    selectedSlot.isExpired ||
+    selectedSlot.isBookingClosed ||
+    selectedSlot.onlineRemaining <= 0
+  ) {
+    errors.slot = 'Selected time slot is unavailable or closed. Please choose another available slot.';
+  }
+
+  return {
+    valid: Object.keys(errors).length === 0,
+    errors,
+    firstError: Object.values(errors)[0] || ''
+  };
+}
+
+export function validateBookingStep2({
   familyName,
   leadPhone,
   accessPin,
-  selectedDate,
-  selectedSlot,
   members,
-  todayStr
+  isAuthenticated = false
 }) {
   const errors = {};
 
@@ -118,18 +153,12 @@ export function validateBookingSubmission({
     errors.leadPhone = phoneCheck.error;
   }
 
-  const pinCheck = validateAccessPin(accessPin);
+  const pinCheck = validateAccessPin(accessPin, {
+    required: !isAuthenticated,
+    disallowWeak: true
+  });
   if (!pinCheck.valid) {
     errors.accessPin = pinCheck.error;
-  }
-
-  const dateCheck = validateBookingDate(selectedDate, todayStr);
-  if (!dateCheck.valid) {
-    errors.visitDate = dateCheck.error;
-  }
-
-  if (!selectedSlot) {
-    errors.slot = 'Please select an available darshan time slot.';
   }
 
   if (!Array.isArray(members) || members.length === 0) {
@@ -141,6 +170,33 @@ export function validateBookingSubmission({
     }
   }
 
+  return {
+    valid: Object.keys(errors).length === 0,
+    errors,
+    firstError: Object.values(errors)[0] || ''
+  };
+}
+
+export function validateBookingSubmission({
+  familyName,
+  leadPhone,
+  accessPin,
+  selectedDate,
+  selectedSlot,
+  members,
+  todayStr,
+  isAuthenticated = false
+}) {
+  const step1 = validateBookingStep1({ selectedDate, selectedSlot, todayStr });
+  const step2 = validateBookingStep2({
+    familyName,
+    leadPhone,
+    accessPin,
+    members,
+    isAuthenticated
+  });
+
+  const errors = { ...step1.errors, ...step2.errors };
   return {
     valid: Object.keys(errors).length === 0,
     errors,

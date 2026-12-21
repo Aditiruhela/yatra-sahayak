@@ -34,6 +34,8 @@ export const API_ENDPOINTS = Object.freeze({
   CALENDAR_MONTH: '/calendar/month',
   CALENDAR_SLOTS: '/calendar/slots',
   BOOKINGS: '/bookings',
+  BOOKINGS_ACCOUNT: '/bookings/account',
+  BOOKINGS_LINK_LEGACY: '/bookings/link-legacy',
   BOOKINGS_CANCEL: '/bookings/cancel',
   BOOKINGS_FAMILY: '/bookings/family',
   BOOKINGS_MY: '/bookings/my',
@@ -110,8 +112,7 @@ export const VALIDATION_RULES = Object.freeze({
   PIN_MAX_LENGTH: 6,
   MIN_AGE: 0,
   MAX_AGE: 120,
-  MAX_MEMBERS: 15,
-  DEFAULT_ACCESS_PIN: '1234'
+  MAX_MEMBERS: 15
 });
 
 export const ROLES = Object.freeze({

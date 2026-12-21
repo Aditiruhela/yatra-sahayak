@@ -80,6 +80,7 @@ async function runBookingRollbackTests() {
       body: {
         familyName: 'Orphan Attempt Parivar A',
         leadPhone: '9123456780',
+        accessPin: '4829',
         visitDate: testDate,
         slotCode: testSlotCode,
         idempotencyKey: duplicateKey,
@@ -125,6 +126,7 @@ async function runBookingRollbackTests() {
         body: {
           familyName: 'Orphan Attempt Parivar B',
           leadPhone: '9123456781',
+          accessPin: '4829',
           visitDate: testDate,
           slotCode: testSlotCode,
           members: [

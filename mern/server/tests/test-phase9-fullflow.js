@@ -88,6 +88,7 @@ async function testPhase9FullFlow() {
       body: JSON.stringify({
         familyName: 'FullFlow Sharma Parivar',
         leadPhone: testPhone,
+        accessPin: '4829',
         visitDate: testDate,
         slotCode: testSlotCode,
         members: [
@@ -119,7 +120,7 @@ async function testPhase9FullFlow() {
 
     // ── 2. STEP 2: GET QR (GET /api/bookings/:bookingId/qr) ──────────────────
     console.log('\n[Phase 9 Step 2] Requesting HMAC-signed QR pass...');
-    const qrRes = await fetch(`${baseUrl}/bookings/${bookingId}/qr?familyCode=${familyCode}`);
+    const qrRes = await fetch(`${baseUrl}/bookings/${bookingId}/qr?familyCode=${familyCode}`, { headers: { Authorization: `Bearer ${staffToken}` } });
     const qrData = await qrRes.json();
 
     if (qrRes.status !== 200 || !qrData.sig || !qrData.qrPayload) {
@@ -191,7 +192,7 @@ async function testPhase9FullFlow() {
     const visitorAuthRes = await fetch(`${baseUrl}/auth/visitor-verify`, {
       method: 'POST',
       headers: { 'Content-Type': 'application/json' },
-      body: JSON.stringify({ familyCode, accessPin: '1234' })
+      body: JSON.stringify({ familyCode, accessPin: '4829' })
     });
     const visitorAuthData = await visitorAuthRes.json();
     const visitorToken = visitorAuthData.token;

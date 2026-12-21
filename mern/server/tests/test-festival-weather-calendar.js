@@ -526,6 +526,7 @@ async function run() {
         body: {
           familyName: 'Late Online Parivar',
           leadPhone: '9876540088',
+          accessPin: '4829',
           visitDate: serviceDate,
           slotId: 'f_slot18',
           members: [{ name: 'Late Online' }]
@@ -538,6 +539,7 @@ async function run() {
         body: {
           familyName: 'OneAM Online Parivar',
           leadPhone: '9876540089',
+          accessPin: '4829',
           visitDate: serviceDate,
           slotId: 'f_slot19',
           members: [{ name: 'OneAM Online' }]

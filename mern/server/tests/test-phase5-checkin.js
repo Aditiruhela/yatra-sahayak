@@ -111,7 +111,7 @@ async function testPhase5() {
 
     // 3. Obtain HMAC-signed QR pass
     console.log('\n[Phase 5 Test 1] Obtaining HMAC-signed QR pass...');
-    const qrRes = await fetch(`${baseUrl}/bookings/${testBookingId}/qr`);
+    const qrRes = await fetch(`${baseUrl}/bookings/${testBookingId}/qr`, { headers: { Authorization: `Bearer ${pilgrimToken}` } });
     const qrData = await qrRes.json();
     if (qrRes.status === 200 && qrData.sig && qrData.qrPayload) {
       console.log('✅ Generated valid HMAC-SHA256 signed QR pass');

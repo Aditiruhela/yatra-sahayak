@@ -1,9 +1,11 @@
-import React, { useEffect, useRef } from 'react';
+import React, { useEffect, useRef, useState } from 'react';
 import QRCode from 'qrcode';
+import { downloadDarshanPassPng } from '../../utils/qrDownload';
 import Modal from '../common/Modal';
 
 export default function QrModal({ data, onClose }) {
   const canvasRef = useRef(null);
+  const [downloading, setDownloading] = useState(false);
 
   useEffect(() => {
     if (canvasRef.current && data) {
@@ -32,6 +34,23 @@ export default function QrModal({ data, onClose }) {
   }, [data]);
 
   if (!data) return null;
+
+  const handleDownload = async () => {
+    setDownloading(true);
+    try {
+      await downloadDarshanPassPng({
+        qrPayload: data.qrPayload,
+        familyCode: data.familyCode,
+        bookingId: data.bookingId,
+        visitDate: data.visitDate,
+        slotLabel: data.slotLabel,
+        slotId: data.slotId || data.slotCode,
+        headcount: data.headcount
+      });
+    } finally {
+      setDownloading(false);
+    }
+  };
 
   return (
     <Modal isOpen={Boolean(data)} onClose={onClose} title="Yatra Darshan Pass">
@@ -66,35 +85,18 @@ export default function QrModal({ data, onClose }) {
         </p>
       )}
 
-      {data.accessPin && (
-        <div
-          style={{
-            background: 'var(--gold-100)',
-            border: '1px solid var(--gold-200)',
-            borderRadius: 'var(--radius-sm)',
-            padding: '10px 14px',
-            margin: '12px 0'
-          }}
-        >
-          <p style={{ margin: 0, fontWeight: 700, color: 'var(--navy-900)' }}>
-            Access PIN:{' '}
-            <span style={{ fontSize: '1.25rem', letterSpacing: '0.14em', color: 'var(--marigold)' }}>
-              {data.accessPin}
-            </span>
-          </p>
-          <p style={{ margin: '4px 0 0', fontSize: '0.78rem', color: 'var(--ink-soft)' }}>
-            Keep this PIN safe to view or cancel bookings under My Bookings.
-          </p>
-        </div>
-      )}
-
-      <p style={{ fontSize: '0.82rem', color: 'var(--ink-soft)', marginTop: '8px' }}>
+      <p style={{ fontSize: '0.82rem', color: 'var(--ink-soft)', marginTop: '10px' }}>
         Present this QR code or your Family Code at the temple entry gate 15 minutes before your slot.
       </p>
 
-      <button type="button" className="modal-close-btn" onClick={onClose}>
-        Close
-      </button>
+      <div style={{ display: 'flex', gap: '10px', justifyContent: 'center', flexWrap: 'wrap', marginTop: '16px' }}>
+        <button type="button" className="btn-secondary" onClick={handleDownload} disabled={downloading}>
+          {downloading ? 'Preparing Pass...' : 'Download QR Pass'}
+        </button>
+        <button type="button" className="modal-close-btn" style={{ marginTop: 0 }} onClick={onClose}>
+          Close
+        </button>
+      </div>
     </Modal>
   );
 }

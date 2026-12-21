@@ -26,6 +26,19 @@ const {
 const { verifyGoogleToken } = require('../services/googleAuthService');
 const { verifyFirebaseIdToken } = require('../services/firebaseAuthService');
 const { shouldSkipLimiter } = require('../middleware/rateLimits');
+const {
+  validatePinFormat,
+  hashAccessPin,
+  verifyFamilyPin,
+  isPredictablePin,
+  requiresAdditionalOwnershipProof,
+  isVerifiedAccountOwner,
+  verifyLegacyOwnershipProof,
+  buildPinLockKey,
+  checkPinAttemptLock,
+  recordFailedPinAttempt,
+  clearPinAttemptLock
+} = require('../services/pinSecurityService');
 
 const JWT_SECRET = env.JWT_ACCESS_SECRET || process.env.JWT_SECRET;
 const STAFF_ENROLLMENT_CODE = (process.env.STAFF_ENROLLMENT_CODE || '').trim();
@@ -460,7 +473,14 @@ async function loginUser(req, res) {
     // Legacy fallback for phone numbers with Family booking accessPin
     const cleanPhone = /^\d{10}$/.test(identifier) ? identifier : '';
     const family = cleanPhone ? await Family.findOne({ leadPhone: cleanPhone }) : null;
-    if (family && family.accessPin === password.trim()) {
+    if (family && (await verifyFamilyPin(family, password))) {
+      if (requiresAdditionalOwnershipProof(family)) {
+        return res.status(403).json({
+          requiresAdditionalVerification: true,
+          code: 'LEGACY_DEFAULT_PIN_REQUIRES_VERIFICATION',
+          error: 'This booking requires additional ownership verification. Please sign in with Mobile OTP, Email OTP, or verify your booking receipt in My Bookings.'
+        });
+      }
       const hash = await bcrypt.hash(password, 10);
       const newUser = await User.create({
         phone: cleanPhone,
@@ -516,6 +536,12 @@ async function registerVisitor(req, res) {
     }
 
     const hash = await bcrypt.hash(password.trim(), 10);
+    if (/^\d{4,6}$/.test(password.trim()) && isPredictablePin(password.trim())) {
+      return res.status(400).json({
+        error: 'Please choose a stronger personal 4 to 6 digit Access PIN instead of common defaults like 1234 or repeated digits.'
+      });
+    }
+    const pinHash = /^\d{4,6}$/.test(password.trim()) ? await hashAccessPin(password.trim()) : null;
     const finalFamilyName = (familyName && familyName.trim()) ? familyName.trim() : `${name.trim()} Parivar`;
 
     // Check existing Family booking to link
@@ -523,15 +549,19 @@ async function registerVisitor(req, res) {
     let familyCode;
     if (family) {
       familyCode = family.familyCode;
-      family.accessPin = password.trim();
-      await family.save();
+      if (pinHash) {
+        family.accessPin = null;
+        family.accessPinHash = pinHash;
+        await family.save();
+      }
     } else {
       familyCode = generateFamilyCode();
       family = await Family.create({
         familyCode,
         familyName: finalFamilyName,
         leadPhone: cleanPhone,
-        accessPin: password.trim(),
+        accessPin: null,
+        accessPinHash: pinHash,
         members: [{ name: name.trim(), hasPhone: true }],
         bookings: [],
         source: 'web'
@@ -600,8 +630,10 @@ async function ensureVerifiedPilgrimSession({ user, verifiedName, cleanPhone = n
         familyCode: fCode,
         familyName: fName,
         leadPhone: cleanPhone || cleanEmail || 'EmailUser',
+        ownerEmail: cleanEmail || user.email || null,
         userId: user._id,
-        accessPin: '1234',
+        accessPin: null,
+        accessPinHash: null,
         members: [{ name: verifiedName || user.name || 'Shraddhalu', hasPhone: Boolean(cleanPhone) }],
         bookings: [],
         source: 'web'
@@ -751,7 +783,8 @@ async function verifyPhoneWidget(req, res) {
           familyCode,
           familyName: finalFamilyName,
           leadPhone: cleanPhone,
-          accessPin: '1234',
+          accessPin: null,
+          accessPinHash: null,
           members: [{ name: finalName, hasPhone: true }],
           bookings: [],
           source: 'web'
@@ -976,8 +1009,10 @@ async function verifyEmailOtpHandler(req, res) {
           familyCode,
           familyName: finalFamilyName,
           leadPhone: 'EmailUser',
+          ownerEmail: cleanEmail,
           userId: user._id,
-          accessPin: '1234',
+          accessPin: null,
+          accessPinHash: null,
           members: [{ name: defaultName, hasPhone: false }],
           bookings: [],
           source: 'web'
@@ -1248,8 +1283,10 @@ async function registerWithEmail(req, res) {
       familyCode,
       familyName: finalFamilyName,
       leadPhone: 'EmailUser',
+      ownerEmail: cleanEmail,
       userId: newUser._id,
-      accessPin: '1234',
+      accessPin: null,
+      accessPinHash: null,
       members: [{ name: name.trim(), hasPhone: false }],
       bookings: [],
       source: 'web'
@@ -1527,8 +1564,10 @@ async function loginWithFirebase(req, res) {
         familyCode,
         familyName: finalFamilyName,
         leadPhone,
+        ownerEmail: email || null,
         userId: user._id,
-        accessPin: '1234',
+        accessPin: null,
+        accessPinHash: null,
         members: [{ name: finalName, hasPhone: Boolean(phone) }],
         bookings: [],
         source: 'web'
@@ -1613,8 +1652,10 @@ async function loginWithGoogle(req, res) {
         familyCode,
         familyName: `${user.name} Parivar`,
         leadPhone: 'GoogleUser',
+        ownerEmail: email || null,
         userId: user._id,
-        accessPin: '1234',
+        accessPin: null,
+        accessPinHash: null,
         members: [{ name: user.name, hasPhone: false }],
         bookings: [],
         source: 'web'
@@ -1684,66 +1725,167 @@ async function registerStaff(req, res) {
   }
 }
 
+const visitorVerifyIpLimiter = rateLimit({
+  windowMs: 15 * 60 * 1000,
+  max: 25,
+  skip: shouldSkipLimiter,
+  standardHeaders: true,
+  legacyHeaders: false,
+  validate: { keyGeneratorIpFallback: false },
+  keyGenerator: (req) => {
+    const clientIp = req.ip || req.headers['x-forwarded-for'] || req.socket?.remoteAddress || 'unknown';
+    return `visitor_verify:${clientIp}`;
+  },
+  handler: (req, res) => {
+    return res.status(429).json({
+      error: 'Too many verification attempts. Please wait 15 minutes before trying again.'
+    });
+  }
+});
+
 /**
  * Visitor Identity Verification (Used by My Bookings pass recovery)
+ * Issues explicit scoped `booking_access` token (never full account privileges),
+ * supports hashed & backward-compatible legacy PINs, and enforces attempt limits.
  */
 async function verifyVisitor(req, res) {
   try {
-    const { phone, accessPin, familyCode } = req.body;
-    const pin = typeof accessPin === 'string' ? accessPin.trim() : (accessPin != null ? String(accessPin).trim() : '');
+    const { phone, accessPin, familyCode, phoneVerification, recoveryProof } = req.body || {};
+    const pinCheck = validatePinFormat(accessPin, { required: true });
 
-    if (!pin) {
-      return res.status(400).json({
-        error: 'Access PIN zaroori hai.'
-      });
+    if (!pinCheck.valid) {
+      return res.status(400).json({ error: pinCheck.error });
     }
+    const pin = pinCheck.clean;
 
-    let query = {};
+    let filter = null;
+    let identifierKey = '';
     if (familyCode && familyCode.trim()) {
-      query = {
-        familyCode: familyCode.toUpperCase().trim(),
-        accessPin: pin
-      };
+      const normalizedCode = familyCode.toUpperCase().trim();
+      filter = { familyCode: normalizedCode };
+      identifierKey = `code:${normalizedCode}`;
     } else if (phone && phone.trim()) {
       const trimmed = phone.trim();
       if (!/^\d{10}$/.test(trimmed)) {
-        return res.status(400).json({ error: 'Kripya maanya 10-digit mobile number darj karein.' });
+        return res.status(400).json({ error: 'Please enter a valid 10-digit mobile number.' });
       }
-      query = {
-        leadPhone: trimmed,
-        accessPin: pin
-      };
+      filter = { leadPhone: trimmed };
+      identifierKey = `phone:${trimmed}`;
     } else {
       return res.status(400).json({
-        error: 'Phone number ya Family Code aur Access PIN zaroori hain.'
+        error: 'Enter either your Mobile Number or 6-character Family Code along with your Access PIN.'
       });
     }
 
-    const family = await Family.findOne(query);
-    if (!family) {
+    const lockKey = buildPinLockKey(req, identifierKey);
+    const lockState = await checkPinAttemptLock(lockKey);
+    if (lockState.blocked) {
+      return res.status(429).json({
+        error: `Too many incorrect PIN attempts. Please wait ${Math.ceil(lockState.retryAfterSeconds / 60)} minute(s) before trying again.`
+      });
+    }
+
+    const candidates = await Family.find(filter).sort({ createdAt: -1 });
+    const authorizedMatches = [];
+    let pinMatchedCount = 0;
+    let blockedDefaultPinCount = 0;
+
+    for (const candidate of candidates) {
+      if (!(await verifyFamilyPin(candidate, pin))) {
+        continue;
+      }
+      pinMatchedCount += 1;
+
+      if (requiresAdditionalOwnershipProof(candidate)) {
+        const proofResult = await verifyLegacyOwnershipProof({
+          req,
+          family: candidate,
+          phoneVerification,
+          recoveryProof,
+          verifyPhoneEmailCredentialFn: verifyPhoneEmailCredential
+        });
+        if (proofResult.verified) {
+          authorizedMatches.push({ fam: candidate, verifiedRecovery: true });
+        } else {
+          blockedDefaultPinCount += 1;
+        }
+      } else {
+        authorizedMatches.push({ fam: candidate, verifiedRecovery: false });
+      }
+    }
+
+    if (pinMatchedCount === 0) {
+      const attemptOutcome = await recordFailedPinAttempt(lockKey);
+      if (attemptOutcome.locked) {
+        return res.status(429).json({
+          error: 'Too many incorrect PIN attempts. Verification temporarily paused for 15 minutes.'
+        });
+      }
       return res.status(404).json({
-        error: 'Di gayi details se koi booking nahi mili. Phone number aur PIN check karein.'
+        error: 'No matching booking could be verified with those details. Please double-check your Mobile Number / Family Code and Access PIN.'
       });
     }
 
-    const visitorToken = jwt.sign(
-      { familyCode: family.familyCode, leadPhone: family.leadPhone, role: 'visitor' },
-      JWT_SECRET,
-      { expiresIn: '2h' }
-    );
+    if (authorizedMatches.length === 0 && blockedDefaultPinCount > 0) {
+      const attemptOutcome = await recordFailedPinAttempt(lockKey);
+      if (attemptOutcome.locked) {
+        return res.status(429).json({
+          error: 'Too many verification attempts. Verification temporarily paused for 15 minutes.'
+        });
+      }
+      return res.status(403).json({
+        requiresAdditionalVerification: true,
+        code: 'LEGACY_DEFAULT_PIN_REQUIRES_VERIFICATION',
+        error: 'This booking uses an older default Access PIN and requires additional verification (verified Mobile OTP / Email OTP session or exact booking receipt details: Family Code, Booking ID, Visit Date, and Lead Visitor Name).'
+      });
+    }
+
+    await clearPinAttemptLock(lockKey);
+
+    const signScopedToken = (fam, verifiedRecovery = false, authorizedCodes = null) =>
+      jwt.sign(
+        {
+          familyCode: fam.familyCode,
+          leadPhone: fam.leadPhone,
+          role: 'visitor',
+          scope: 'booking_access',
+          ...(verifiedRecovery ? { verifiedRecovery: true } : {}),
+          ...(Array.isArray(authorizedCodes) && authorizedCodes.length > 0 ? { authorizedCodes } : {})
+        },
+        JWT_SECRET,
+        { expiresIn: '2h' }
+      );
+
+    const primaryEntry = authorizedMatches[0];
+    const primaryFamily = primaryEntry.fam;
+    const allAuthorizedCodes = authorizedMatches.map(m => m.fam.familyCode);
+    const visitorToken = signScopedToken(primaryFamily, primaryEntry.verifiedRecovery, allAuthorizedCodes);
 
     return res.json({
       token: visitorToken,
+      bookingAccessToken: visitorToken,
       family: {
-        familyCode: family.familyCode,
-        familyName: family.familyName,
-        leadPhone: family.leadPhone,
-        membersCount: family.members.length,
-        bookings: family.bookings
-      }
+        familyCode: primaryFamily.familyCode,
+        familyName: primaryFamily.familyName,
+        leadPhone: primaryFamily.leadPhone,
+        membersCount: (primaryFamily.members || []).length,
+        members: primaryFamily.members || [],
+        bookings: primaryFamily.bookings || [],
+        isLinkedToAccount: Boolean(primaryFamily.userId)
+      },
+      matchedFamilies: authorizedMatches.map(({ fam, verifiedRecovery }) => ({
+        familyCode: fam.familyCode,
+        familyName: fam.familyName,
+        leadPhone: fam.leadPhone,
+        membersCount: (fam.members || []).length,
+        members: fam.members || [],
+        bookings: fam.bookings || [],
+        bookingAccessToken: signScopedToken(fam, verifiedRecovery, [fam.familyCode]),
+        isLinkedToAccount: Boolean(fam.userId)
+      }))
     });
   } catch (err) {
-    return res.status(500).json({ error: err.message });
+    return res.status(500).json({ error: 'Unable to verify booking details right now.' });
   }
 }
 
@@ -1857,38 +1999,85 @@ async function getCurrentUser(req, res) {
   }
 }
 
+function verifyJwtWithSecrets(token) {
+  try {
+    return jwt.verify(token, env.JWT_ACCESS_SECRET);
+  } catch {
+    return jwt.verify(token, JWT_SECRET);
+  }
+}
+
 /**
- * requireAuth(roles = [])
+ * requireAuth(roles = [], options = {})
  * Authentication & Role Authorization Middleware.
  *
  * Enforces:
  * 1. Access token inspection in httpOnly cookie + Bearer header fallback.
+ *    When `options.allowBookingScope` is true, explicit `X-Booking-Token` or
+ *    `scope: 'booking_access'` Bearer credentials are respected without allowing
+ *    an active login cookie to hijack booking recovery or changing global precedence.
  * 2. Role restriction check (e.g. staff cannot call admin routes).
- * 3. Scoping check: Pilgrim A cannot read or access Pilgrim B's family/booking data.
+ * 3. Ownership check: pilgrims may access only their own family or account-linked families.
  */
-function requireAuth(roles = []) {
+function requireAuth(roles = [], options = {}) {
+  const allowBookingScope = Boolean(options && options.allowBookingScope);
+  const skipTargetFamilyCheck = Boolean(options && options.skipTargetFamilyCheck);
+
   return async (req, res, next) => {
     try {
-      // 1. Check httpOnly cookie first, then Authorization header
-      let token = req.cookies?.accessToken;
-      if (!token && req.headers.authorization && req.headers.authorization.startsWith('Bearer ')) {
-        token = req.headers.authorization.split(' ')[1];
-      }
+      const cookieToken = req.cookies?.accessToken || null;
+      const bearerHeader =
+        req.headers.authorization && req.headers.authorization.startsWith('Bearer ')
+          ? req.headers.authorization.slice(7).trim()
+          : null;
+      const explicitBookingHeader =
+        req.headers['x-booking-token'] && String(req.headers['x-booking-token']).trim()
+          ? String(req.headers['x-booking-token']).trim()
+          : null;
 
-      if (!token) {
-        return res.status(401).json({ error: 'Unauthorized: Sign-in required.' });
-      }
+      let decoded = null;
+      let tokenToVerify = null;
 
-      // 2. Verify token
-      let decoded;
-      try {
-        decoded = jwt.verify(token, env.JWT_ACCESS_SECRET);
-      } catch (err) {
+      if (allowBookingScope && explicitBookingHeader) {
         try {
-          decoded = jwt.verify(token, JWT_SECRET);
-        } catch (legacyErr) {
+          const decodedBooking = verifyJwtWithSecrets(explicitBookingHeader);
+          if (decodedBooking?.scope !== 'booking_access') {
+            return res.status(401).json({ error: 'Invalid booking verification token.' });
+          }
+          decoded = decodedBooking;
+        } catch {
+          return res.status(401).json({ error: 'Booking verification session expired. Please verify your booking again.' });
+        }
+      } else if (allowBookingScope && bearerHeader) {
+        let bearerDecodedMeta = null;
+        try {
+          bearerDecodedMeta = jwt.decode(bearerHeader);
+        } catch {
+          bearerDecodedMeta = null;
+        }
+        if (bearerDecodedMeta?.scope === 'booking_access' || !cookieToken) {
+          tokenToVerify = bearerHeader;
+        } else {
+          tokenToVerify = cookieToken;
+        }
+      } else {
+        tokenToVerify = cookieToken || bearerHeader;
+      }
+
+      if (!decoded) {
+        if (!tokenToVerify) {
+          return res.status(401).json({ error: 'Unauthorized: Sign-in required.' });
+        }
+        try {
+          decoded = verifyJwtWithSecrets(tokenToVerify);
+        } catch {
           return res.status(401).json({ error: 'Invalid or expired session token.' });
         }
+      }
+
+      // Prevent booking-scoped tokens from ever touching non-booking endpoints
+      if (decoded.scope === 'booking_access' && !allowBookingScope) {
+        return res.status(403).json({ error: 'Access denied: Please sign in to perform this action.' });
       }
 
       // Normalize role
@@ -1901,25 +2090,54 @@ function requireAuth(roles = []) {
       if (roles.length > 0) {
         const allowedRoles = roles.map(r => r === 'visitor' ? 'pilgrim' : r);
         if (!allowedRoles.includes(decoded.role)) {
-          return res.status(403).json({ error: 'Forbidden: Insufficient privileges.' });
+          return res.status(403).json({ error: 'Access denied: Insufficient privileges.' });
         }
       }
 
-      // 4. Pilgrim boundary check: Pilgrim A cannot read Pilgrim B's family
-      if (decoded.role === 'pilgrim') {
-        const targetCode = (req.params.code || req.body?.familyCode || req.query?.familyCode || '').toUpperCase().trim();
+      // 4. Pilgrim boundary check: isolate families strictly to verified owners
+      if (decoded.role === 'pilgrim' && !skipTargetFamilyCheck) {
+        const targetCode = (req.params?.code || req.body?.familyCode || req.query?.familyCode || '').toUpperCase().trim();
         if (targetCode) {
           const userCode = (decoded.familyCode || '').toUpperCase().trim();
+          let targetFamilyDoc = null;
           if (!userCode || userCode !== targetCode) {
+            if (decoded.scope === 'booking_access') {
+              return res.status(403).json({ error: 'Access denied: You do not have permission to view this booking.' });
+            }
             const family = await Family.findOne({ familyCode: targetCode });
+            targetFamilyDoc = family;
             const actorPhone = (decoded.phone || decoded.leadPhone || '').trim();
+            const actorEmail = (decoded.email || '').trim().toLowerCase();
             const actorId = decoded.id || decoded.userId || null;
-            const phoneMatches = Boolean(actorPhone && family?.leadPhone && family.leadPhone === actorPhone);
+            const notOwnedByOtherUser = !family?.userId || (actorId && String(family.userId) === String(actorId));
             const userIdMatches = Boolean(actorId && family?.userId && String(family.userId) === String(actorId));
-            // Pass-scoped visitor-verify tokens (no actorId) are strictly restricted to their verified familyCode
-            const allowCrossFamilyByAccount = Boolean(actorId && (phoneMatches || userIdMatches));
-            if (!family || !allowCrossFamilyByAccount) {
-              return res.status(403).json({ error: 'Forbidden: Pilgrim A cannot read Pilgrim B family data.' });
+            const phoneMatches = Boolean(actorId && actorPhone && family?.leadPhone && family.leadPhone === actorPhone && notOwnedByOtherUser);
+            const emailMatches = Boolean(actorId && actorEmail && family?.ownerEmail && family.ownerEmail === actorEmail && notOwnedByOtherUser);
+            if (!family || (!userIdMatches && !phoneMatches && !emailMatches)) {
+              return res.status(403).json({ error: 'Access denied: You do not have permission to view this booking.' });
+            }
+          } else {
+            targetFamilyDoc = await Family.findOne({ familyCode: targetCode }).lean();
+          }
+
+          if (targetFamilyDoc && requiresAdditionalOwnershipProof(targetFamilyDoc)) {
+            if (decoded.scope === 'booking_access') {
+              if (!decoded.verifiedRecovery) {
+                return res.status(403).json({
+                  requiresAdditionalVerification: true,
+                  code: 'LEGACY_DEFAULT_PIN_REQUIRES_VERIFICATION',
+                  error: 'Access denied: Additional ownership verification is required for this booking.'
+                });
+              }
+            } else {
+              const actorId = decoded.id || decoded.userId || null;
+              if (!(await isVerifiedAccountOwner(actorId, targetFamilyDoc))) {
+                return res.status(403).json({
+                  requiresAdditionalVerification: true,
+                  code: 'LEGACY_DEFAULT_PIN_REQUIRES_VERIFICATION',
+                  error: 'Access denied: Additional ownership verification is required for this booking.'
+                });
+              }
             }
           }
         }
@@ -1928,7 +2146,7 @@ function requireAuth(roles = []) {
         if (req.query?.phone && actorPhone) {
           const qPhone = req.query.phone.trim();
           if (qPhone !== actorPhone) {
-            return res.status(403).json({ error: 'Forbidden: Pilgrim cannot view bookings of another devotee phone number.' });
+            return res.status(403).json({ error: 'Access denied: You can only view bookings for your verified mobile number.' });
           }
         }
       }
@@ -1974,6 +2192,7 @@ module.exports = {
   loginWithFirebase,
   registerStaff,
   verifyVisitor,
+  visitorVerifyIpLimiter,
   createUser,
   changePassword,
   requireAuth,

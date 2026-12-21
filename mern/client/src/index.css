@@ -1054,21 +1054,102 @@ button:disabled { opacity: 0.55; cursor: not-allowed; }
   border-radius: var(--radius);
   background: var(--surface);
   border: 1px solid var(--border);
+  font-family: inherit;
   font-size: 0.85rem;
   font-weight: 600;
   color: var(--ink-soft);
+  text-align: left;
+  cursor: pointer;
+  width: 100%;
+  transition: border-color 0.16s ease, background 0.16s ease, box-shadow 0.16s ease;
+}
+
+.stepper-step:hover:not(.locked) {
+  border-color: var(--navy-900);
+}
+
+.stepper-step:focus-visible {
+  outline: 2px solid var(--marigold);
+  outline-offset: 2px;
+}
+
+.stepper-step.locked {
+  opacity: 0.72;
+  background: var(--surface-muted);
 }
 
 .stepper-step.active {
   border-color: var(--navy-900);
   background: #eef4fb;
   color: var(--navy-900);
+  box-shadow: 0 2px 8px rgba(11, 43, 83, 0.08);
 }
 
 .stepper-step.done {
   border-color: #a7f3d0;
   background: #ecfdf5;
   color: var(--green);
+}
+
+.stepper-label-wrap {
+  display: flex;
+  flex-direction: column;
+  line-height: 1.25;
+}
+
+.stepper-step-tag {
+  font-size: 0.7rem;
+  text-transform: uppercase;
+  letter-spacing: 0.05em;
+  opacity: 0.75;
+}
+
+.stepper-title {
+  font-size: 0.86rem;
+}
+
+.wizard-footer {
+  display: flex;
+  justify-content: space-between;
+  align-items: center;
+  gap: 12px;
+  margin-top: 20px;
+  padding-top: 16px;
+  border-top: 1px solid var(--border);
+  flex-wrap: wrap;
+}
+
+.wizard-selection-note {
+  font-size: 0.85rem;
+  color: var(--ink-soft);
+  flex: 1;
+  min-width: 180px;
+}
+
+.summary-label {
+  display: block;
+  font-size: 0.74rem;
+  text-transform: uppercase;
+  letter-spacing: 0.04em;
+  color: var(--ink-muted);
+  margin-bottom: 2px;
+}
+
+.btn-remove-member {
+  background: var(--surface);
+  color: var(--red);
+  border: 1px solid var(--border);
+  border-radius: var(--radius-sm);
+  padding: 6px 10px;
+  font-size: 0.78rem;
+  font-weight: 600;
+  cursor: pointer;
+  white-space: nowrap;
+}
+
+.btn-remove-member:hover {
+  border-color: var(--red);
+  background: var(--red-bg);
 }
 
 .stepper-num {
@@ -1696,6 +1777,9 @@ input:focus, select:focus {
 
   .darshan-cards-grid { grid-template-columns: 1fr; }
   .forecast-grid { grid-template-columns: 1fr; }
+  .memberRow { flex-wrap: wrap; }
+  .wizard-footer { flex-direction: column; align-items: stretch; }
+  .wizard-footer button { width: 100% !important; }
   .floating-assistant-btn {
     right: 14px;
     bottom: 14px;

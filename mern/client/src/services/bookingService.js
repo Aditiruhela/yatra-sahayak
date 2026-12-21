@@ -9,8 +9,19 @@ export const bookingService = {
     });
   },
 
-  getBooking(familyCode, token) {
-    const options = token ? { headers: { Authorization: `Bearer ${token}` } } : {};
+  getAccountBookings() {
+    return apiRequest(API_ENDPOINTS.BOOKINGS_ACCOUNT);
+  },
+
+  getBooking(familyCode, scopedToken) {
+    const options = scopedToken
+      ? {
+          headers: {
+            Authorization: `Bearer ${scopedToken}`,
+            'X-Booking-Token': scopedToken
+          }
+        }
+      : {};
     return apiRequest(`${API_ENDPOINTS.BOOKINGS_FAMILY}/${encodeURIComponent(familyCode)}`, options);
   },
 
@@ -18,13 +29,37 @@ export const bookingService = {
     return apiRequest(`${API_ENDPOINTS.BOOKINGS_MY}?phone=${encodeURIComponent(phone)}`);
   },
 
-  cancelBooking(familyCode, bookingId, token) {
+  getSignedQr(bookingId, scopedToken) {
+    const options = scopedToken
+      ? {
+          headers: {
+            Authorization: `Bearer ${scopedToken}`,
+            'X-Booking-Token': scopedToken
+          }
+        }
+      : {};
+    return apiRequest(`${API_ENDPOINTS.BOOKINGS}/${encodeURIComponent(bookingId)}/qr`, options);
+  },
+
+  linkLegacyBooking({ familyCode, accessPin, bookingAccessToken, recoveryProof, newAccessPin }) {
+    const headers = bookingAccessToken ? { 'X-Booking-Token': bookingAccessToken } : {};
+    return apiRequest(API_ENDPOINTS.BOOKINGS_LINK_LEGACY, {
+      method: 'POST',
+      headers,
+      body: JSON.stringify({ familyCode, accessPin, bookingAccessToken, recoveryProof, newAccessPin })
+    });
+  },
+
+  cancelBooking(familyCode, bookingId, scopedToken) {
     const options = {
       method: 'POST',
       body: JSON.stringify({ familyCode, bookingId })
     };
-    if (token) {
-      options.headers = { Authorization: `Bearer ${token}` };
+    if (scopedToken) {
+      options.headers = {
+        Authorization: `Bearer ${scopedToken}`,
+        'X-Booking-Token': scopedToken
+      };
     }
     return apiRequest(API_ENDPOINTS.BOOKINGS_CANCEL, options);
   },

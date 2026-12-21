@@ -1,4 +1,4 @@
-import React from 'react';
+import React, { useState } from 'react';
 import { VALIDATION_RULES } from '../../constants/appConfig';
 import { sanitizeDigits } from '../../utils/formatters';
 import { useLanguage } from '../../hooks/useLanguage';
@@ -19,30 +19,35 @@ export default function VisitorForm({
   onMemberCountBlur,
   members,
   onMemberChange,
+  onAddMember,
+  onRemoveMember,
+  isAuthenticated = false,
   fieldErrors = {}
 }) {
   const { copy } = useLanguage();
   const vf = copy.booking?.visitorForm || {};
+  const [showPin, setShowPin] = useState(false);
 
   return (
     <div>
-      <FormField label={vf.familyNameLabel || 'Family Name (Parivar ka Naam)'} error={fieldErrors.familyName}>
+      <FormField label={vf.familyNameLabel || 'Family / Group Name (Parivar ka Naam)'} error={fieldErrors.familyName}>
         <input
           type="text"
           required
           value={familyName}
-          placeholder={vf.familyNamePlaceholder || 'e.g. Sharma Parivar'}
+          placeholder={vf.familyNamePlaceholder || 'e.g. Sharma Parivar or Personal Visit'}
           onChange={e => onFamilyNameChange(e.target.value)}
         />
       </FormField>
 
       <FormField
-        label={vf.leadPhoneLabel || 'Lead Mobile Number'}
+        label={vf.leadPhoneLabel || 'Lead Mobile Number (10 digits)'}
         error={fieldErrors.leadPhone}
-        hint={vf.leadPhoneHint || 'Used to retrieve your QR pass under My Bookings.'}
+        hint={vf.leadPhoneHint || 'Used as emergency contact and for booking confirmation.'}
       >
         <input
           type="tel"
+          inputMode="numeric"
           required
           maxLength={10}
           value={leadPhone}
@@ -51,7 +56,7 @@ export default function VisitorForm({
         />
       </FormField>
 
-      <FormField label={vf.memberCountLabel || `Number of Members (Max ${VALIDATION_RULES.MAX_MEMBERS})`}>
+      <FormField label={vf.memberCountLabel || `Number of Visitors (Max ${VALIDATION_RULES.MAX_MEMBERS})`}>
         <input
           type="number"
           min={1}
@@ -90,14 +95,28 @@ export default function VisitorForm({
       </FormField>
 
       <div style={{ marginBottom: '16px' }}>
-        <span style={{ display: 'block', fontSize: '0.88rem', fontWeight: 600, color: 'var(--ink-soft)', marginBottom: '8px' }}>
-          {vf.pilgrimNamesHeading || 'Pilgrim Names Detail'}
-        </span>
+        <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', marginBottom: '8px', gap: '8px', flexWrap: 'wrap' }}>
+          <span style={{ fontSize: '0.88rem', fontWeight: 600, color: 'var(--ink-soft)' }}>
+            {vf.pilgrimNamesHeading || 'Visitor Details'}
+          </span>
+          {onAddMember && members.length < VALIDATION_RULES.MAX_MEMBERS && (
+            <button
+              type="button"
+              className="btn-secondary"
+              style={{ padding: '4px 10px', fontSize: '0.8rem' }}
+              onClick={onAddMember}
+            >
+              + {vf.addVisitorBtn || 'Add Visitor'}
+            </button>
+          )}
+        </div>
+
         {members.map((member, idx) => (
           <div key={idx} className="memberRow">
             <input
               type="text"
-              placeholder={`${vf.memberNamePlaceholder || 'Member'} ${idx + 1}`}
+              aria-label={`${vf.memberNamePlaceholder || 'Visitor'} ${idx + 1}`}
+              placeholder={`${vf.memberNamePlaceholder || 'Visitor Name'} ${idx + 1}`}
               required
               value={member.name}
               onChange={e => onMemberChange(idx, 'name', e.target.value)}
@@ -110,22 +129,58 @@ export default function VisitorForm({
               />
               {vf.hasPhone || 'Has phone?'}
             </label>
+            {onRemoveMember && members.length > 1 && (
+              <button
+                type="button"
+                className="btn-remove-member"
+                aria-label={`${vf.removeVisitorBtn || 'Remove'} ${idx + 1}`}
+                onClick={() => onRemoveMember(idx)}
+              >
+                {vf.removeVisitorBtn || 'Remove'}
+              </button>
+            )}
           </div>
         ))}
         {fieldErrors.members && <span className="form-field-error">{fieldErrors.members}</span>}
       </div>
 
       <FormField
-        label={vf.accessPinLabel || 'Security Access PIN (4-6 digits to view or cancel pass)'}
+        label={
+          isAuthenticated
+            ? (vf.accessPinOptionalLabel || 'Optional Recovery Access PIN (4-6 digits, optional when signed in)')
+            : (vf.accessPinRequiredLabel || 'Create Personal Access PIN (4-6 digits to view or cancel pass)')
+        }
         error={fieldErrors.accessPin}
+        hint={
+          isAuthenticated
+            ? (vf.accessPinOptionalHint || 'Signed-in bookings appear automatically in My Bookings. Adding a PIN is optional.')
+            : (vf.accessPinRequiredHint || 'Choose a private 4-6 digit PIN you will remember to retrieve or cancel this booking.')
+        }
       >
-        <input
-          type="text"
-          maxLength={VALIDATION_RULES.PIN_MAX_LENGTH}
-          value={accessPin}
-          onChange={e => onAccessPinChange(sanitizeDigits(e.target.value, VALIDATION_RULES.PIN_MAX_LENGTH))}
-          placeholder={vf.accessPinPlaceholder || `Default: ${VALIDATION_RULES.DEFAULT_ACCESS_PIN}`}
-        />
+        <div style={{ display: 'flex', gap: '8px', alignItems: 'center' }}>
+          <input
+            type={showPin ? 'text' : 'password'}
+            inputMode="numeric"
+            autoComplete="new-password"
+            maxLength={VALIDATION_RULES.PIN_MAX_LENGTH}
+            required={!isAuthenticated}
+            value={accessPin}
+            onChange={e => onAccessPinChange(sanitizeDigits(e.target.value, VALIDATION_RULES.PIN_MAX_LENGTH))}
+            placeholder={
+              isAuthenticated
+                ? (vf.accessPinOptionalPlaceholder || 'Optional 4-6 digit PIN')
+                : (vf.accessPinPlaceholder || 'Create 4-6 digit PIN')
+            }
+          />
+          <button
+            type="button"
+            className="btn-secondary"
+            style={{ whiteSpace: 'nowrap', marginTop: '6px', padding: '10px 12px', fontSize: '0.8rem' }}
+            onClick={() => setShowPin(prev => !prev)}
+          >
+            {showPin ? (vf.hidePin || 'Hide') : (vf.showPin || 'Show')}
+          </button>
+        </div>
       </FormField>
     </div>
   );

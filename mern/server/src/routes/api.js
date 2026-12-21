@@ -57,6 +57,7 @@ const {
   loginWithFirebase,
   registerStaff,
   verifyVisitor,
+  visitorVerifyIpLimiter,
   createUser,
   changePassword,
   requireAuth
@@ -64,6 +65,8 @@ const {
 const {
   createBooking,
   cancelBooking,
+  getAccountBookings,
+  linkLegacyBookingToAccount,
   getSlots,
   getMyBookings,
   getFamilyBookings
@@ -213,7 +216,7 @@ router.post('/auth/save-firebase-config', requireAuth(['admin']), (req, res) => 
 
 // Staff Registration (Admin only — no public signup allowed) & Visitor PIN Verification
 router.post('/auth/register-staff', requireAuth(['admin']), registerStaff);
-router.post('/auth/visitor-verify', verifyVisitor);
+router.post('/auth/visitor-verify', visitorVerifyIpLimiter, verifyVisitor);
 
 // Admin-only: create a new staff or admin account (never ships a default password)
 router.post('/auth/create-user', requireAuth(['admin']), createUser);
@@ -222,10 +225,12 @@ router.post('/auth/change-password', requireAuth(), changePassword);
 // ── Visitor Bookings & Slot Queries ─────────────────────────────────────────
 router.get('/slots', getSlots);
 router.post('/bookings', createBooking);
-router.post('/bookings/cancel', requireAuth(), cancelBooking);
-router.get('/bookings/my', getMyBookings);
-router.get('/bookings/family/:code', requireAuth(), getFamilyBookings);
-router.get('/bookings/:bookingId/qr', getBookingQr);
+router.get('/bookings/account', requireAuth(['pilgrim', 'visitor']), getAccountBookings);
+router.post('/bookings/link-legacy', requireAuth(['pilgrim', 'visitor'], { skipTargetFamilyCheck: true }), linkLegacyBookingToAccount);
+router.post('/bookings/cancel', requireAuth([], { allowBookingScope: true }), cancelBooking);
+router.get('/bookings/my', requireAuth(['pilgrim', 'visitor', 'staff', 'admin'], { allowBookingScope: true }), getMyBookings);
+router.get('/bookings/family/:code', requireAuth([], { allowBookingScope: true }), getFamilyBookings);
+router.get('/bookings/:bookingId/qr', requireAuth(['pilgrim', 'visitor', 'staff', 'admin'], { allowBookingScope: true }), getBookingQr);
 
 // ── Counter Booking (Staff / Admin only) ────────────────────────────────────
 router.post('/counter/book', requireAuth(['staff', 'admin']), bookAtCounter);

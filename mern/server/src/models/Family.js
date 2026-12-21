@@ -35,8 +35,10 @@ const FamilySchema = new mongoose.Schema({
   familyCode: { type: String, required: true, uppercase: true },
   familyName: { type: String, required: true },
   leadPhone: { type: String, required: true }, // NON-unique: old data has duplicates
+  ownerEmail: { type: String, lowercase: true, trim: true, default: null, index: true },
   userId: { type: mongoose.Schema.Types.ObjectId, ref: 'User', default: null, index: true },
-  accessPin: { type: String, default: '1234' },
+  accessPin: { type: String, default: null },
+  accessPinHash: { type: String, default: null },
   members: [MemberSchema],
   bookings: [BookingSchema],
   source: { type: String, enum: ['web', 'counter', 'migrated'], default: 'web' },
