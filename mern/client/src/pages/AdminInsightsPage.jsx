@@ -172,6 +172,8 @@ export default function AdminInsightsPage() {
 
   const festHealth = integrationsData?.festivals;
   const weatherHealth = integrationsData?.weather;
+  const smsHealth = integrationsData?.sms;
+  const emailHealth = integrationsData?.email;
 
   return (
     <PageContainer
@@ -229,6 +231,8 @@ export default function AdminInsightsPage() {
                 {[
                   ['Weather API', weatherHealth?.status],
                   ['Festivals API', festHealth?.status],
+                  ['Mobile SMS (Phone.Email)', smsHealth?.status],
+                  ['Email OTP (Brevo)', emailHealth?.status],
                   ['AI Assistant', integrationsData.assistant?.status],
                   ['AI Safety', integrationsData.safety?.status]
                 ].map(([name, status]) => (
@@ -264,6 +268,17 @@ export default function AdminInsightsPage() {
                   <div style={{ color: 'var(--amber)' }}>
                     <strong>Weather Error Status:</strong> {weatherHealth.errorType}
                     {weatherHealth.errorMessage ? ` (${weatherHealth.errorMessage})` : ''}
+                  </div>
+                )}
+                {smsHealth && (
+                  <div style={{ marginTop: '4px' }}>
+                    <strong>Mobile SMS Usage (Phone.Email):</strong> Daily {smsHealth.dailyUsed ?? 0}/{smsHealth.dailyCap ?? 40} · Monthly {smsHealth.monthlyUsed ?? 0}/{smsHealth.monthlyCap ?? 1000}
+                    {smsHealth.freeExpiresAt ? ` · Free until ${smsHealth.freeExpiresAt}` : ''}
+                  </div>
+                )}
+                {emailHealth && (
+                  <div style={{ marginTop: '4px' }}>
+                    <strong>Email OTP Usage (Brevo):</strong> Daily {emailHealth.dailyUsed ?? 0}/{emailHealth.dailyCap ?? 290} · Monthly {emailHealth.monthlyUsed ?? 0}/{emailHealth.monthlyCap ?? 8700}
                   </div>
                 )}
               </div>

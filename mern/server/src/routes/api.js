@@ -29,12 +29,22 @@ const chatLimiter = rateLimit({
 
 const {
   loginUser,
+  getAuthProvidersStatus,
   registerVisitor,
   sendPhoneOtp,
   verifyPhoneOtp,
+  verifyPhoneWidget,
+  sendEmailOtpHandler,
+  verifyEmailOtpHandler,
+  linkPhoneToAccount,
+  sendLinkEmailOtp,
+  linkEmailToAccount,
   interimLogin,
   interimLoginLimiter,
   otpSendLimiter,
+  emailOtpSendIpLimiter,
+  emailOtpSendIdentifierLimiter,
+  otpVerifyIpLimiter,
   refreshToken,
   logoutUser,
   getCurrentUser,
@@ -98,13 +108,24 @@ router.post('/auth/refresh', refreshToken);
 router.post('/auth/logout', logoutUser);
 router.get('/auth/me', requireAuth(), getCurrentUser);
 
-// Pilgrim Flow: Mobile OTP (stored in Mongo with 5-min TTL, max 3 attempts)
+// Pilgrim Flow A: Real Mobile OTP (Phone.Email verification widget)
+router.get('/auth/providers', getAuthProvidersStatus);
+router.post('/auth/phone/verify-widget', otpVerifyIpLimiter, verifyPhoneWidget);
 router.post('/auth/otp/send', otpSendLimiter, sendPhoneOtp);
-router.post('/auth/otp/verify', verifyPhoneOtp);
+router.post('/auth/otp/verify', otpVerifyIpLimiter, verifyPhoneOtp);
 router.post('/auth/phone/send-otp', otpSendLimiter, sendPhoneOtp);
-router.post('/auth/phone/verify-otp', verifyPhoneOtp);
+router.post('/auth/phone/verify-otp', otpVerifyIpLimiter, verifyPhoneOtp);
 
-// Visitor Flow B: Email & Password
+// Pilgrim Flow B: Real Email OTP (Brevo transactional HTTPS API)
+router.post('/auth/email/send-otp', emailOtpSendIpLimiter, emailOtpSendIdentifierLimiter, sendEmailOtpHandler);
+router.post('/auth/email/verify-otp', otpVerifyIpLimiter, verifyEmailOtpHandler);
+
+// Authenticated Verified Identifier Linking (requires explicit OTP/widget verification)
+router.post('/auth/link/phone', requireAuth(['pilgrim', 'visitor']), otpVerifyIpLimiter, linkPhoneToAccount);
+router.post('/auth/link/email/send-otp', requireAuth(['pilgrim', 'visitor']), emailOtpSendIpLimiter, emailOtpSendIdentifierLimiter, sendLinkEmailOtp);
+router.post('/auth/link/email', requireAuth(['pilgrim', 'visitor']), otpVerifyIpLimiter, linkEmailToAccount);
+
+// Legacy Email & Password helpers
 router.post('/auth/email/register', registerWithEmail);
 router.post('/auth/email/login', loginWithEmail);
 router.post('/auth/email/verify', verifyEmail);

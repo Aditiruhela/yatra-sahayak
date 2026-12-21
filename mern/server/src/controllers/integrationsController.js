@@ -17,7 +17,8 @@ const weatherIntegration = require('../integrations/weather');
 const festivalsIntegration = require('../integrations/festivals');
 const assistantIntegration = require('../integrations/assistant');
 const safetyIntegration = require('../integrations/safety');
-const { getSmsStatus } = require('../services/smsService');
+const { getSmsStatus, getSmsAvailability } = require('../services/smsService');
+const { getEmailOtpAvailability } = require('../services/emailService');
 const { getKolkataTime, getFestivalDetailsMap } = require('../services/slotsEngine');
 const { predictCrowdDetails } = require('../services/crowdEngine');
 
@@ -33,9 +34,11 @@ function addDaysToDateStr(dateStr, days) {
  */
 async function getIntegrationsStatus(req, res) {
   try {
-    const [festivalHealth, weatherHealth] = await Promise.all([
+    const [festivalHealth, weatherHealth, smsAvailability, emailAvailability] = await Promise.all([
       festivalsIntegration.getHealthStatus(),
-      weatherIntegration.getHealthStatus()
+      weatherIntegration.getHealthStatus(),
+      getSmsAvailability(),
+      getEmailOtpAvailability()
     ]);
 
     return res.json({
@@ -83,10 +86,31 @@ async function getIntegrationsStatus(req, res) {
           policy: 'Fails CLOSED on error or timeout'
         },
         sms: {
-          name: 'Transactional SMS Provider',
-          status: getSmsStatus(),
-          provider: process.env.SMS_PROVIDER || null,
-          note: 'Interim login (familyCode + phone) active when OTP_NOT_CONFIGURED'
+          name: 'Mobile OTP (Phone.Email India +91)',
+          status: smsAvailability.status || getSmsStatus(),
+          provider: smsAvailability.provider || null,
+          mode: smsAvailability.mode,
+          dailyUsed: smsAvailability.dailyUsed,
+          dailyCap: smsAvailability.dailyCap,
+          monthlyUsed: smsAvailability.monthlyUsed,
+          monthlyCap: smsAvailability.monthlyCap,
+          freeExpiresAt: smsAvailability.freeExpiresAt || null,
+          note: smsAvailability.available
+            ? 'Phone.Email verification widget active for +91 Indian numbers'
+            : (smsAvailability.reason || 'Interim login & Email OTP available when SMS disabled')
+        },
+        email: {
+          name: 'Transactional Email OTP (Brevo)',
+          status: emailAvailability.status,
+          provider: emailAvailability.provider || null,
+          dailyUsed: emailAvailability.dailyUsed,
+          dailyCap: emailAvailability.dailyCap,
+          dailyRemaining: emailAvailability.dailyRemaining ?? 0,
+          monthlyUsed: emailAvailability.monthlyUsed,
+          monthlyCap: emailAvailability.monthlyCap,
+          note: emailAvailability.available
+            ? `Brevo SMTP/REST relay active (${emailAvailability.dailyRemaining} daily sends remaining before free buffer cap)`
+            : emailAvailability.reason
         }
       }
     });

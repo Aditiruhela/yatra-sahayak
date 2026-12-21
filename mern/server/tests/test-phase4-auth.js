@@ -4,11 +4,12 @@
  * Requirements checked:
  * 1. Pilgrim A cannot read Pilgrim B's family (HTTP 403).
  * 2. Staff cannot call admin routes (HTTP 403); Admin can call admin routes (HTTP 200).
- * 3. Rate limits work:
+ * 3. Rate limits & honest OTP checks work:
  *    - Interim login capped at 5 attempts/hour/IP+code (6th attempt returns HTTP 429).
- *    - Phone OTP enforces max 3 attempts before locking (HTTP 429).
+ *    - Unconfigured SMS OTP (/auth/otp/send) never returns false delivery success (HTTP 503).
+ *    - Email OTP stores only keyed HMAC-SHA256 hash (no plaintext) and locks at max 5 wrong attempts (HTTP 429).
  * 4. Tokens issued with httpOnly cookies (15-min access token + 7-day refresh token rotation).
- * 5. SMS service mock logs in dev; OTP is NEVER returned in the API response.
+ * 5. OTP codes are NEVER returned in API responses.
  */
 
 const http = require('http');
@@ -249,56 +250,112 @@ async function testPhase4() {
       failed = true;
     }
 
-    // 3b. OTP send & verify attempt rate limiting (max 3 attempts)
-    console.log('Testing Phone OTP send and 3-attempt lock...');
-    const otpTestPhone = '9876543099';
-    const otpSendRes = await fetch(`${baseUrl}/auth/otp/send`, {
-      method: 'POST',
-      headers: { 'Content-Type': 'application/json' },
-      body: JSON.stringify({ phone: otpTestPhone })
-    });
-
-    const otpSendData = await otpSendRes.json();
-    if (otpSendRes.status === 200 && !otpSendData.code && !otpSendData.otp) {
-      console.log('✅ OTP send succeeded and NEVER leaked OTP code in response');
-    } else {
-      console.error('❌ OTP send failed or leaked OTP in response:', otpSendData);
-      failed = true;
-    }
-
-    // Try 3 wrong OTP codes
+    // 3b. Honest SMS unavailability + Email OTP send & 5-attempt lock
+    console.log('Testing unconfigured SMS OTP rejection and Email OTP 5-attempt lock...');
+    const savedEnv = {
+      PHONE_EMAIL_CLIENT_ID: process.env.PHONE_EMAIL_CLIENT_ID,
+      PHONE_EMAIL_API_KEY: process.env.PHONE_EMAIL_API_KEY,
+      BREVO_API_KEY: process.env.BREVO_API_KEY,
+      BREVO_SENDER_EMAIL: process.env.BREVO_SENDER_EMAIL
+    };
+    const origFetch = global.fetch;
     let got429Otp = false;
-    for (let a = 1; a <= 3; a++) {
-      const verifyRes = await fetch(`${baseUrl}/auth/otp/verify`, {
+    const otpTestEmail = 'phase4.otp.test@example.com';
+
+    try {
+      delete process.env.PHONE_EMAIL_CLIENT_ID;
+      delete process.env.PHONE_EMAIL_API_KEY;
+
+      const phoneSendRes = await origFetch(`${baseUrl}/auth/otp/send`, {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({
-          phone: otpTestPhone,
-          code: '000000' // Deliberately wrong
-        })
+        body: JSON.stringify({ phone: '9876543099' })
       });
-
-      if (a < 3) {
-        if (verifyRes.status === 400) {
-          console.log(`✅ Wrong OTP attempt ${a} rejected with HTTP 400`);
-        } else {
-          console.error(`❌ Wrong OTP attempt ${a} gave status ${verifyRes.status}`);
-          failed = true;
-        }
+      const phoneSendData = await phoneSendRes.json();
+      if (phoneSendRes.status === 503 && phoneSendData.success === false && phoneSendData.delivered === false) {
+        console.log('✅ Unconfigured /auth/otp/send rejected honestly with HTTP 503 (never returns false 200)');
       } else {
-        // 3rd attempt reaches max attempts
-        if (verifyRes.status === 429) {
+        console.error(`❌ Unconfigured /auth/otp/send gave unexpected status ${phoneSendRes.status}:`, phoneSendData);
+        failed = true;
+      }
+
+      process.env.BREVO_API_KEY = 'xkeysib-mocked-phase4-test-key';
+      process.env.BREVO_SENDER_EMAIL = 'noreply@yatra-sahayak.org';
+
+      let capturedOtp = '';
+      global.fetch = async (url, opts) => {
+        if (String(url).startsWith('https://api.brevo.com/v3/smtp/email')) {
+          const parsedBody = JSON.parse(opts.body);
+          const match = String(parsedBody.textContent || '').match(/\b(\d{6})\b/);
+          if (match) capturedOtp = match[1];
+          return new Response(JSON.stringify({ messageId: '<phase4-brevo-msg@test>' }), {
+            status: 201,
+            headers: { 'Content-Type': 'application/json' }
+          });
+        }
+        return origFetch(url, opts);
+      };
+
+      const otpSendRes = await origFetch(`${baseUrl}/auth/email/send-otp`, {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ email: otpTestEmail })
+      });
+      const otpSendData = await otpSendRes.json();
+      const otpRecord = await OtpVerification.findOne({ target: otpTestEmail, type: 'email_otp' }).lean();
+
+      if (
+        otpSendRes.status === 200 &&
+        otpSendData.accepted === true &&
+        !otpSendData.code &&
+        !otpSendData.otp &&
+        otpRecord &&
+        otpRecord.codeHash &&
+        !otpRecord.code
+      ) {
+        console.log('✅ Email OTP accepted by mocked Brevo, stored as keyed hash (no plaintext), and never leaked in response');
+      } else {
+        console.error('❌ Email OTP send/hash check failed:', { status: otpSendRes.status, otpSendData, hasRecord: Boolean(otpRecord) });
+        failed = true;
+      }
+
+      const guaranteedWrongCode = capturedOtp === '000000' ? '000001' : '000000';
+      for (let a = 1; a <= 5; a++) {
+        const verifyRes = await origFetch(`${baseUrl}/auth/email/verify-otp`, {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify({
+            email: otpTestEmail,
+            code: guaranteedWrongCode
+          })
+        });
+
+        if (a < 5) {
+          if (verifyRes.status === 400) {
+            console.log(`✅ Wrong Email OTP attempt ${a} rejected with HTTP 400`);
+          } else {
+            console.error(`❌ Wrong Email OTP attempt ${a} gave status ${verifyRes.status}`);
+            failed = true;
+          }
+        } else if (verifyRes.status === 429) {
           got429Otp = true;
-          console.log('✅ Attempt 3 exceeded max attempts, locked with HTTP 429');
+          console.log('✅ Attempt 5 exceeded max attempts, locked with HTTP 429');
         } else {
-          console.error(`❌ Expected HTTP 429 on max attempts (3), got ${verifyRes.status}`);
+          console.error(`❌ Expected HTTP 429 on max attempts (5), got ${verifyRes.status}`);
           failed = true;
         }
       }
+    } finally {
+      global.fetch = origFetch;
+      for (const [k, v] of Object.entries(savedEnv)) {
+        if (v === undefined) delete process.env[k];
+        else process.env[k] = v;
+      }
+      await OtpVerification.deleteMany({ target: otpTestEmail }).catch(() => {});
     }
 
     if (!got429Otp) {
-      console.error('❌ OTP 3-attempt lock did not trigger HTTP 429');
+      console.error('❌ OTP 5-attempt lock did not trigger HTTP 429');
       failed = true;
     }
 

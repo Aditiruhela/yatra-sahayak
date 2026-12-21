@@ -18,9 +18,16 @@ export const STORAGE_KEYS = Object.freeze({
 
 export const API_ENDPOINTS = Object.freeze({
   AUTH_LOGIN: '/auth/login',
+  AUTH_PROVIDERS: '/auth/providers',
   AUTH_INTERIM_LOGIN: '/auth/interim-login',
   AUTH_OTP_SEND: '/auth/otp/send',
   AUTH_OTP_VERIFY: '/auth/otp/verify',
+  AUTH_PHONE_VERIFY_WIDGET: '/auth/phone/verify-widget',
+  AUTH_EMAIL_OTP_SEND: '/auth/email/send-otp',
+  AUTH_EMAIL_OTP_VERIFY: '/auth/email/verify-otp',
+  AUTH_LINK_PHONE: '/auth/link/phone',
+  AUTH_LINK_EMAIL_SEND_OTP: '/auth/link/email/send-otp',
+  AUTH_LINK_EMAIL: '/auth/link/email',
   AUTH_VISITOR_VERIFY: '/auth/visitor-verify',
   AUTH_CHANGE_PASSWORD: '/auth/change-password',
   AUTH_LOGOUT: '/auth/logout',

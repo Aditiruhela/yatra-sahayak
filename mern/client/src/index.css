@@ -1623,12 +1623,13 @@ input:focus, select:focus {
 
 .segmented-group {
   display: flex;
+  flex-wrap: wrap;
   gap: 8px;
   margin-bottom: 18px;
 }
 
 .segmented-btn {
-  flex: 1;
+  flex: 1 1 120px;
   padding: 9px 12px;
   border-radius: var(--radius-sm);
   border: 1px solid var(--border);

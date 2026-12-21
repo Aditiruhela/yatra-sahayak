@@ -22,10 +22,22 @@ services:
         generateValue: true
       - key: QR_HMAC_SECRET
         generateValue: true
+      - key: OTP_HMAC_SECRET
+        generateValue: true
       - key: INTERNAL_SYNC_KEY
         generateValue: true
       - key: STAFF_ENROLLMENT_CODE
         generateValue: true
+      - key: PHONE_EMAIL_DAILY_CAP
+        value: "40"
+      - key: PHONE_EMAIL_MONTHLY_CAP
+        value: "1000"
+      - key: BREVO_SENDER_NAME
+        value: Yatra Sahayak
+      - key: BREVO_DAILY_CAP
+        value: "290"
+      - key: BREVO_MONTHLY_CAP
+        value: "8700"
       - key: GEMINI_MODEL
         value: gemini-3.5-flash-lite
       - key: GROQ_MODEL

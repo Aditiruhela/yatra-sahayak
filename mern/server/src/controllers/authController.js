@@ -5,8 +5,24 @@ const { env } = require('../config/env');
 const User = require('../models/User');
 const Family = require('../models/Family');
 const OtpVerification = require('../models/OtpVerification');
-const { generate6DigitOtp, sendSmsOtp } = require('../services/smsService');
-const { generate6DigitEmailCode, sendVerificationEmail, sendPasswordResetEmail } = require('../services/emailService');
+const {
+  sendSmsOtp,
+  getSmsAvailability,
+  verifyPhoneEmailCredential
+} = require('../services/smsService');
+const {
+  generate6DigitEmailCode,
+  getEmailOtpAvailability,
+  sendEmailOtp,
+  sendVerificationEmail,
+  sendPasswordResetEmail,
+  maskEmail
+} = require('../services/emailService');
+const {
+  checkOtpResendCooldown,
+  storeHashedOtp,
+  verifyAndConsumeOtp
+} = require('../services/otpSecurityService');
 const { verifyGoogleToken } = require('../services/googleAuthService');
 const { verifyFirebaseIdToken } = require('../services/firebaseAuthService');
 const { shouldSkipLimiter } = require('../middleware/rateLimits');
@@ -162,6 +178,61 @@ const otpSendLimiter = rateLimit({
   handler: (req, res) => {
     return res.status(429).json({
       error: 'Bahut zyada OTP anurodh. Kripya baad mein prayas karein.'
+    });
+  }
+});
+
+const emailOtpSendIpLimiter = rateLimit({
+  windowMs: 60 * 60 * 1000, // 1 hour per IP
+  max: 25,
+  skip: shouldSkipLimiter,
+  standardHeaders: true,
+  legacyHeaders: false,
+  validate: { keyGeneratorIpFallback: false },
+  keyGenerator: (req) => {
+    const clientIp = req.ip || req.headers['x-forwarded-for'] || req.socket?.remoteAddress || 'unknown';
+    return `email_ip:${clientIp}`;
+  },
+  handler: (req, res) => {
+    return res.status(429).json({
+      error: 'Bahut zyada email verification anurodh. Kripya kuch samay baad prayas karein.'
+    });
+  }
+});
+
+const emailOtpSendIdentifierLimiter = rateLimit({
+  windowMs: 60 * 60 * 1000, // 1 hour per IP + email
+  max: 5,
+  skip: shouldSkipLimiter,
+  standardHeaders: true,
+  legacyHeaders: false,
+  validate: { keyGeneratorIpFallback: false },
+  keyGenerator: (req) => {
+    const rawEmail = (req.body && req.body.email) ? String(req.body.email).toLowerCase().trim() : 'NOEMAIL';
+    const clientIp = req.ip || req.headers['x-forwarded-for'] || req.socket?.remoteAddress || 'unknown';
+    return `email_id:${clientIp}_${rawEmail}`;
+  },
+  handler: (req, res) => {
+    return res.status(429).json({
+      error: 'Is email ke liye bahut saare OTP bheje ja chuke hain. Kripya 1 ghante baad prayas karein.'
+    });
+  }
+});
+
+const otpVerifyIpLimiter = rateLimit({
+  windowMs: 15 * 60 * 1000,
+  max: 30,
+  skip: shouldSkipLimiter,
+  standardHeaders: true,
+  legacyHeaders: false,
+  validate: { keyGeneratorIpFallback: false },
+  keyGenerator: (req) => {
+    const clientIp = req.ip || req.headers['x-forwarded-for'] || req.socket?.remoteAddress || 'unknown';
+    return `otp_verify:${clientIp}`;
+  },
+  handler: (req, res) => {
+    return res.status(429).json({
+      error: 'Bahut zyada verification prayas. Kripya kuch minute baad prayas karein.'
     });
   }
 });
@@ -503,161 +574,176 @@ async function registerVisitor(req, res) {
  */
 
 /**
- * Send OTP to Mobile Number
+ * Shared helper: ensure visitor Family record exists cleanly for verified phone/email login.
+ */
+async function ensureVerifiedPilgrimSession({ user, verifiedName, cleanPhone = null, cleanEmail = null, familyName = null }) {
+  if (!user) return null;
+
+  // Never allow OTP or social flows to grant or elevate staff/admin sessions
+  if (!['pilgrim', 'visitor'].includes(user.role)) {
+    const err = new Error('Staff and administrator accounts cannot sign in through visitor OTP authentication.');
+    err.statusCode = 403;
+    throw err;
+  }
+
+  user.role = 'pilgrim';
+  if (!user.familyCode) {
+    // Only auto-link guest Family by verified phone or existing userId match (never by unverified identifier)
+    let family = await Family.findOne({ userId: user._id });
+    if (!family && cleanPhone) {
+      family = await Family.findOne({ leadPhone: cleanPhone });
+    }
+    if (!family) {
+      const fCode = generateFamilyCode();
+      const fName = (familyName && familyName.trim()) || (user.name ? `${user.name} Parivar` : 'Shraddhalu Parivar');
+      family = await Family.create({
+        familyCode: fCode,
+        familyName: fName,
+        leadPhone: cleanPhone || cleanEmail || 'EmailUser',
+        userId: user._id,
+        accessPin: '1234',
+        members: [{ name: verifiedName || user.name || 'Shraddhalu', hasPhone: Boolean(cleanPhone) }],
+        bookings: [],
+        source: 'web'
+      });
+    } else if (!family.userId) {
+      family.userId = user._id;
+      await family.save();
+    }
+    user.familyCode = family.familyCode;
+  }
+  await user.save();
+  return user;
+}
+
+/**
+ * GET /api/auth/providers
+ * Public capability discovery for LoginPage (returns public CLIENT_ID only when available; zero secrets).
+ */
+async function getAuthProvidersStatus(req, res) {
+  try {
+    const [smsAvail, emailAvail] = await Promise.all([
+      getSmsAvailability(),
+      getEmailOtpAvailability()
+    ]);
+
+    return res.json({
+      familyCodeLogin: { enabled: true },
+      mobileOtp: {
+        enabled: smsAvail.available,
+        provider: smsAvail.provider,
+        mode: smsAvail.mode,
+        clientId: smsAvail.available ? smsAvail.clientId : null,
+        status: smsAvail.status,
+        countryDefault: '+91',
+        reason: smsAvail.reason || null,
+        fallbackChannel: smsAvail.fallbackChannel || 'email_otp',
+        dailyUsed: smsAvail.dailyUsed,
+        dailyCap: smsAvail.dailyCap,
+        monthlyUsed: smsAvail.monthlyUsed,
+        monthlyCap: smsAvail.monthlyCap,
+        freeExpiresAt: smsAvail.freeExpiresAt || null
+      },
+      emailOtp: {
+        enabled: emailAvail.available,
+        provider: emailAvail.provider,
+        status: emailAvail.status,
+        reason: emailAvail.reason || null,
+        otpValidityMinutes: 5,
+        resendCooldownSeconds: 60,
+        maxAttempts: 5,
+        dailyUsed: emailAvail.dailyUsed,
+        dailyCap: emailAvail.dailyCap,
+        dailyRemaining: emailAvail.dailyRemaining ?? 0
+      }
+    });
+  } catch (err) {
+    console.error('[Auth Providers Error]', err.message);
+    return res.status(500).json({ error: 'Unable to determine authentication provider availability.' });
+  }
+}
+
+/**
+ * ── VISITOR FLOW A: REAL MOBILE OTP (Phone.Email Hosted Widget) ─────────────
+ */
+
+/**
+ * POST /api/auth/otp/send (Legacy endpoint)
+ * Never returns false OTP delivery success when no server-side SMS was actually sent.
  */
 async function sendPhoneOtp(req, res) {
   try {
-    const { phone, countryCode } = req.body;
-    if (!phone) {
-      return res.status(400).json({ error: 'Mobile number zaroori hai.' });
-    }
-
-    const { cleanPhone, fullPhone, countryCode: cCode } = normalizePhone(phone, countryCode);
-    if (!cleanPhone || cleanPhone.length !== 10) {
-      return res.status(400).json({ error: 'Kripya maanya 10-digit mobile number darj karein.' });
-    }
-
-    // Rate-limiting check: has an OTP been requested within the last 30 seconds?
-    const recentOtp = await OtpVerification.findOne({
-      target: fullPhone,
-      type: 'phone_otp',
-      resendAvailableAt: { $gt: new Date() }
-    });
-
-    if (recentOtp) {
-      const waitSeconds = Math.ceil((recentOtp.resendAvailableAt.getTime() - Date.now()) / 1000);
-      return res.status(429).json({
-        error: `Naya OTP mangwane ke liye kripya ${waitSeconds > 0 ? waitSeconds : 1} second prateeksha karein.`
-      });
-    }
-
-    const otpCode = generate6DigitOtp();
-    const now = new Date();
-    const expiresAt = new Date(now.getTime() + 5 * 60 * 1000); // 5 mins
-    const resendAvailableAt = new Date(now.getTime() + 30 * 1000); // 30s countdown
-
-    // 1. Dispatch real SMS via configured provider (Twilio / Fast2SMS)
-    // If the provider is unconfigured or rejects the request, an error is thrown immediately.
-    await sendSmsOtp(fullPhone, otpCode);
-
-    // 2. Only save OTP record to database after provider accepts the SMS request
-    await OtpVerification.deleteMany({ target: fullPhone, type: 'phone_otp' });
-
-    await OtpVerification.create({
-      target: fullPhone,
-      type: 'phone_otp',
-      code: otpCode,
-      expiresAt,
-      resendAvailableAt
-    });
-
-    // Check if returning user
-    const existingUser = await User.findOne({ phone: cleanPhone });
-
-    // Return success without leaking the OTP value to the browser
-    return res.json({
-      success: true,
-      message: `OTP aapke mobile number par safaltapoorvak bhej diya gaya hai (${fullPhone}).`,
-      isExistingUser: !!existingUser,
-      existingName: existingUser ? existingUser.name : null,
-      resendSeconds: 30
+    const smsRes = await sendSmsOtp(req.body?.phone);
+    const httpCode = smsRes.widgetRequired ? 400 : 503;
+    return res.status(httpCode).json({
+      success: false,
+      delivered: false,
+      status: smsRes.status || 'OTP_NOT_CONFIGURED',
+      widgetRequired: Boolean(smsRes.widgetRequired),
+      clientId: smsRes.clientId || null,
+      fallbackChannel: smsRes.fallbackChannel || 'email_otp',
+      error: smsRes.message || 'SMS OTP service is unavailable. Please use Phone.Email verification widget or Email OTP.'
     });
   } catch (err) {
-    console.error('[Send Phone OTP Error - Technical Log]', err.message);
+    console.error('[Send Phone OTP Error]', err.message);
     return res.status(503).json({
-      error: 'SMS sign-in is temporarily unavailable. Please try another sign-in method.'
+      success: false,
+      delivered: false,
+      fallbackChannel: 'email_otp',
+      error: 'SMS sign-in is temporarily unavailable. Please try Email OTP or Family Code Login.'
     });
   }
 }
 
 /**
- * Verify OTP & Sign In / Complete Sign Up
+ * POST /api/auth/phone/verify-widget
+ * Securely verifies Phone.Email `user_json_url` or `phtoken` server-side.
+ * Never trusts client-supplied phone/countryCode fields.
  */
-async function verifyPhoneOtp(req, res) {
+async function verifyPhoneWidget(req, res) {
   try {
-    const { phone, countryCode, code, idToken, name, familyName } = req.body;
+    const { user_json_url, userJsonUrl, phtoken, name, familyName } = req.body || {};
+    const verified = await verifyPhoneEmailCredential({
+      userJsonUrl: user_json_url || userJsonUrl,
+      phtoken
+    });
 
-    let cleanPhone, fullPhone, cCode;
-
-    if (idToken) {
-      // ── Firebase ID Token Verification ────────────────────────────────────
-      const verified = await verifyFirebaseIdToken(idToken);
-      cleanPhone = verified.phone;
-      fullPhone = verified.fullPhone;
-      cCode = countryCode || '+91';
-    } else if (phone && code) {
-      // ── Server OTP Verification (Twilio / Legacy / Internal Tests) ────────
-      const norm = normalizePhone(phone, countryCode);
-      if (!norm.cleanPhone || norm.cleanPhone.length !== 10) {
-        return res.status(400).json({ error: 'Kripya maanya 10-digit mobile number darj karein.' });
-      }
-      cleanPhone = norm.cleanPhone;
-      fullPhone = norm.fullPhone;
-      cCode = norm.countryCode;
-
-      const record = await OtpVerification.findOne({
-        target: fullPhone,
-        type: 'phone_otp'
-      }).sort({ createdAt: -1 });
-
-      if (!record) {
-        return res.status(400).json({ error: 'Koi active OTP nahi mila. Kripya naya OTP mangwayein.' });
-      }
-
-      if (new Date() > record.expiresAt) {
-        return res.status(400).json({ error: 'OTP code expire ho chuka hai. Kripya naya OTP mangwayein.' });
-      }
-
-      if (record.attempts >= 3) {
-        return res.status(429).json({ error: 'Bahut saare galat prayas (max 3). Suraksha hetu naya OTP mangwayein.' });
-      }
-
-      if (record.code !== code.trim()) {
-        record.attempts += 1;
-        await record.save();
-        if (record.attempts >= 3) {
-          return res.status(429).json({ error: 'Bahut saare galat prayas (max 3). Suraksha hetu naya OTP mangwayein.' });
-        }
-        return res.status(400).json({ error: 'Galat OTP code. Kripya sahi 6-digit code daalein.' });
-      }
-
-      // OTP Verified — delete token record
-      await OtpVerification.deleteOne({ _id: record._id });
-    } else {
-      return res.status(400).json({ error: 'Phone aur 6-digit OTP code zaroori hain.' });
+    if (!verified.success) {
+      return res.status(verified.statusCode || 401).json({
+        success: false,
+        status: verified.status,
+        fallbackChannel: verified.fallbackChannel || 'email_otp',
+        error: verified.error
+      });
     }
 
-    // ── Check if Returning Pilgrim ──────────────────────────────────────────
+    const cleanPhone = verified.cleanPhone;
+    const cCode = verified.countryCode;
+
     let user = await User.findOne({ phone: cleanPhone });
     let isNewUser = false;
 
     if (user) {
+      if (!['pilgrim', 'visitor'].includes(user.role)) {
+        return res.status(403).json({
+          error: 'Staff and administrator accounts cannot sign in through visitor OTP authentication.'
+        });
+      }
       user.isPhoneVerified = true;
-      if (user.role === 'visitor') user.role = 'pilgrim';
+      user.countryCode = cCode;
       if (!user.authProviders.includes('phone_otp')) {
         user.authProviders.push('phone_otp');
       }
-
-      // Link family booking if familyCode missing
-      if (!user.familyCode) {
-        const family = await Family.findOne({ leadPhone: cleanPhone });
-        if (family) {
-          user.familyCode = family.familyCode;
-          family.userId = user._id;
-          await family.save();
-        }
-      }
-      await user.save();
+      await ensureVerifiedPilgrimSession({ user, verifiedName: verified.name, cleanPhone });
     } else {
-      // ── New Pilgrim: Create Account ────────────────────────────────────────
       isNewUser = true;
-      const finalName = (name && name.trim()) ? name.trim() : 'Shraddhalu';
+      const finalName = (name && name.trim()) || verified.name || 'Shraddhalu';
       const finalFamilyName = (familyName && familyName.trim()) ? familyName.trim() : `${finalName} Parivar`;
 
-      // Check existing Family booking
+      // Verified phone preserves any guest bookings associated with that verified leadPhone
       let family = await Family.findOne({ leadPhone: cleanPhone });
       let familyCode;
-      if (family) {
+      if (family && !family.userId) {
         familyCode = family.familyCode;
       } else {
         familyCode = generateFamilyCode();
@@ -672,36 +758,451 @@ async function verifyPhoneOtp(req, res) {
         });
       }
 
-      user = await User.create({
-        name: finalName,
-        phone: cleanPhone,
-        countryCode: cCode,
-        isPhoneVerified: true,
-        role: 'pilgrim',
-        familyCode,
-        authProviders: ['phone_otp']
-      });
-
-      family.userId = user._id;
-      await family.save();
+      try {
+        user = await User.create({
+          name: finalName,
+          phone: cleanPhone,
+          countryCode: cCode,
+          isPhoneVerified: true,
+          role: 'pilgrim',
+          familyCode,
+          authProviders: ['phone_otp']
+        });
+        family.userId = user._id;
+        await family.save();
+      } catch (dupErr) {
+        if (dupErr.code === 11000) {
+          user = await User.findOne({ phone: cleanPhone });
+          if (user && !['pilgrim', 'visitor'].includes(user.role)) {
+            return res.status(403).json({ error: 'Staff and administrator accounts cannot sign in via visitor OTP.' });
+          }
+          isNewUser = false;
+        } else {
+          throw dupErr;
+        }
+      }
     }
 
     const tokens = issueAuthTokens(user, res);
     return res.json({
       success: true,
+      provider: 'phone_email',
+      verifiedPhone: verified.maskedPhone,
       token: tokens.accessToken,
       accessToken: tokens.accessToken,
+      refreshToken: tokens.refreshToken,
       user: user.toSafeObject(),
       isNewUser
     });
   } catch (err) {
-    console.error('[Verify Phone OTP Error]', err);
-    return res.status(500).json({ error: 'OTP verification me truti aayi. Kripya punah prayas karein.' });
+    if (err.statusCode === 403) {
+      return res.status(403).json({ error: err.message });
+    }
+    console.error('[Verify Phone Widget Error]', err.message);
+    return res.status(500).json({ error: 'Mobile verification error. Kripya punah prayas karein.' });
   }
 }
 
 /**
- * ── VISITOR FLOW B: EMAIL & PASSWORD ───────────────────────────────────────
+ * POST /api/auth/otp/verify
+ * Accepts Phone.Email credentials (`user_json_url` / `phtoken`) safely; rejects legacy unverified requests.
+ */
+async function verifyPhoneOtp(req, res) {
+  if (req.body?.user_json_url || req.body?.userJsonUrl || req.body?.phtoken) {
+    return verifyPhoneWidget(req, res);
+  }
+  return res.status(400).json({
+    success: false,
+    widgetRequired: true,
+    fallbackChannel: 'email_otp',
+    error: 'Direct phone OTP verification requires the Phone.Email verified credential (user_json_url). Please complete SMS verification via the Phone.Email button or use Email OTP.'
+  });
+}
+
+/**
+ * ── VISITOR FLOW B: REAL EMAIL OTP (Brevo Transactional API) ────────────────
+ */
+
+function isValidEmailAddress(email) {
+  if (!email || typeof email !== 'string') return false;
+  const clean = email.trim();
+  if (clean.length > 254) return false;
+  return /^[^\s@]+@[^\s@]+\.[^\s@]{2,}$/.test(clean);
+}
+
+/**
+ * POST /api/auth/email/send-otp
+ * Generates CSPRNG 6-digit OTP, dispatches via Brevo API, stores HMAC-SHA256 hash only after acceptance,
+ * enforces 60s resend cooldown, 5-min TTL, free-tier daily quota, and prevents account enumeration.
+ */
+async function sendEmailOtpHandler(req, res) {
+  try {
+    const rawEmail = req.body?.email;
+    const cleanEmail = typeof rawEmail === 'string' ? rawEmail.toLowerCase().trim() : '';
+
+    if (!isValidEmailAddress(cleanEmail)) {
+      return res.status(400).json({ error: 'Kripya valid email address darj karein (Gmail, Outlook, Yahoo, etc.).' });
+    }
+
+    const availability = await getEmailOtpAvailability();
+    if (!availability.available) {
+      return res.status(503).json({
+        success: false,
+        status: availability.status,
+        fallbackChannel: 'phone_email',
+        error: availability.reason
+      });
+    }
+
+    const cooldown = await checkOtpResendCooldown(cleanEmail, 'email_otp');
+    if (!cooldown.allowed) {
+      return res.status(429).json({
+        success: false,
+        status: 'RESEND_COOLDOWN',
+        waitSeconds: cooldown.waitSeconds,
+        error: `Naya verification code bhejne ke liye kripya ${cooldown.waitSeconds} second prateeksha karein.`
+      });
+    }
+
+    const otpCode = generate6DigitEmailCode();
+    const dispatchRes = await sendEmailOtp(cleanEmail, otpCode, { purpose: 'login' });
+
+    if (!dispatchRes.success || !dispatchRes.accepted) {
+      return res.status(503).json({
+        success: false,
+        accepted: false,
+        deliveryConfirmed: false,
+        status: dispatchRes.status || 'EMAIL_DISPATCH_FAILED',
+        fallbackChannel: 'phone_email',
+        error: dispatchRes.error || 'Email verification code bhejne me asamarth. Kripya Mobile OTP ya Family Code use karein.'
+      });
+    }
+
+    // Store keyed OTP hash cleanly AFTER Brevo accepts request (invalidating older OTPs)
+    await storeHashedOtp({
+      channel: 'email',
+      target: cleanEmail,
+      type: 'email_otp',
+      purpose: 'login',
+      code: otpCode,
+      ttlMs: 5 * 60 * 1000,
+      cooldownMs: 60 * 1000,
+      maxAttempts: 5
+    });
+
+    const maskedEmail = maskEmail(cleanEmail);
+    // Identical shape for new/existing users -> zero account enumeration
+    return res.json({
+      success: true,
+      accepted: true,
+      deliveryConfirmed: false,
+      provider: 'brevo',
+      messageId: dispatchRes.messageId,
+      maskedEmail,
+      expiresInSeconds: 300,
+      resendCooldownSeconds: 60,
+      message: `Verification code request accepted by Brevo for ${maskedEmail}. Check inbox or spam folder (acceptance does not confirm inbox placement; valid for 5 minutes).`
+    });
+  } catch (err) {
+    console.error('[Send Email OTP Error]', err.message);
+    return res.status(500).json({ error: 'Email OTP request failed. Kripya punah prayas karein.' });
+  }
+}
+
+/**
+ * POST /api/auth/email/verify-otp
+ * Atomic single-use OTP check (5 attempts max, 5-min TTL), passwordless pilgrim sign-in/up.
+ */
+async function verifyEmailOtpHandler(req, res) {
+  try {
+    const rawEmail = req.body?.email;
+    const rawCode = req.body?.code ?? req.body?.otp;
+    const { name, familyName } = req.body || {};
+
+    const cleanEmail = typeof rawEmail === 'string' ? rawEmail.toLowerCase().trim() : '';
+    const cleanCode = rawCode != null ? String(rawCode).trim() : '';
+
+    if (!isValidEmailAddress(cleanEmail) || !/^\d{6}$/.test(cleanCode)) {
+      return res.status(400).json({ error: 'Valid email address aur 6-digit verification code zaroori hain.' });
+    }
+
+    const verification = await verifyAndConsumeOtp({
+      channel: 'email',
+      target: cleanEmail,
+      type: 'email_otp',
+      submittedCode: cleanCode,
+      maxAttempts: 5
+    });
+
+    if (!verification.valid) {
+      return res.status(verification.statusCode || 400).json({
+        success: false,
+        status: verification.reason,
+        error: verification.error
+      });
+    }
+
+    let user = await User.findOne({ email: cleanEmail });
+    let isNewUser = false;
+
+    if (user) {
+      if (!['pilgrim', 'visitor'].includes(user.role)) {
+        return res.status(403).json({
+          error: 'Staff and administrator accounts cannot sign in through visitor Email OTP authentication.'
+        });
+      }
+      user.isEmailVerified = true;
+      if (!user.authProviders.includes('email')) {
+        user.authProviders.push('email');
+      }
+      await ensureVerifiedPilgrimSession({ user, cleanEmail });
+    } else {
+      isNewUser = true;
+      const defaultName = (name && name.trim()) || cleanEmail.split('@')[0].replace(/[^a-zA-Z0-9 ]/g, ' ').trim() || 'Shraddhalu';
+      const finalFamilyName = (familyName && familyName.trim()) ? familyName.trim() : `${defaultName} Parivar`;
+      const familyCode = generateFamilyCode();
+
+      try {
+        user = await User.create({
+          name: defaultName,
+          email: cleanEmail,
+          isEmailVerified: true,
+          role: 'pilgrim',
+          familyCode,
+          authProviders: ['email']
+        });
+
+        await Family.create({
+          familyCode,
+          familyName: finalFamilyName,
+          leadPhone: 'EmailUser',
+          userId: user._id,
+          accessPin: '1234',
+          members: [{ name: defaultName, hasPhone: false }],
+          bookings: [],
+          source: 'web'
+        });
+      } catch (dupErr) {
+        if (dupErr.code === 11000) {
+          user = await User.findOne({ email: cleanEmail });
+          if (user && !['pilgrim', 'visitor'].includes(user.role)) {
+            return res.status(403).json({ error: 'Staff and administrator accounts cannot sign in via visitor OTP.' });
+          }
+          isNewUser = false;
+        } else {
+          throw dupErr;
+        }
+      }
+    }
+
+    const tokens = issueAuthTokens(user, res);
+    return res.json({
+      success: true,
+      provider: 'brevo_email_otp',
+      verifiedEmail: maskEmail(cleanEmail),
+      token: tokens.accessToken,
+      accessToken: tokens.accessToken,
+      refreshToken: tokens.refreshToken,
+      user: user.toSafeObject(),
+      isNewUser
+    });
+  } catch (err) {
+    if (err.statusCode === 403) {
+      return res.status(403).json({ error: err.message });
+    }
+    console.error('[Verify Email OTP Error]', err.message);
+    return res.status(500).json({ error: 'Email OTP verification fail hui. Kripya punah prayas karein.' });
+  }
+}
+
+/**
+ * ── AUTHENTICATED ACCOUNT LINKING (REQUIRES EXPLICIT VERIFICATION) ──────────
+ */
+
+/**
+ * POST /api/auth/link/phone
+ * Authenticated pilgrim links a +91 phone verified by Phone.Email (never trusts unverified phone input).
+ */
+async function linkPhoneToAccount(req, res) {
+  try {
+    const userId = req.user?.id || req.user?.userId;
+    if (!userId) return res.status(401).json({ error: 'Authentication required.' });
+    if (!['pilgrim', 'visitor'].includes(req.user.role)) {
+      return res.status(403).json({ error: 'Only pilgrim accounts can link visitor identifiers via OTP.' });
+    }
+
+    const verified = await verifyPhoneEmailCredential({
+      userJsonUrl: req.body?.user_json_url || req.body?.userJsonUrl,
+      phtoken: req.body?.phtoken
+    });
+
+    if (!verified.success) {
+      return res.status(verified.statusCode || 400).json({
+        success: false,
+        status: verified.status,
+        error: verified.error
+      });
+    }
+
+    const conflictUser = await User.findOne({ phone: verified.cleanPhone, _id: { $ne: userId } });
+    if (conflictUser) {
+      return res.status(409).json({
+        error: 'This verified mobile number already belongs to another account. Automatic account merging is disabled.'
+      });
+    }
+
+    const user = await User.findById(userId);
+    if (!user) return res.status(404).json({ error: 'User account not found.' });
+
+    user.phone = verified.cleanPhone;
+    user.countryCode = verified.countryCode;
+    user.isPhoneVerified = true;
+    if (!user.authProviders.includes('phone_otp')) user.authProviders.push('phone_otp');
+    await user.save();
+
+    const tokens = issueAuthTokens(user, res);
+    return res.json({
+      success: true,
+      verifiedPhone: verified.maskedPhone,
+      token: tokens.accessToken,
+      accessToken: tokens.accessToken,
+      user: user.toSafeObject()
+    });
+  } catch (err) {
+    console.error('[Link Phone Error]', err.message);
+    return res.status(500).json({ error: 'Unable to link mobile number.' });
+  }
+}
+
+/**
+ * POST /api/auth/link/email/send-otp
+ * Dispatches Brevo OTP before linking an email address to the authenticated pilgrim account.
+ */
+async function sendLinkEmailOtp(req, res) {
+  try {
+    const userId = req.user?.id || req.user?.userId;
+    if (!userId) return res.status(401).json({ error: 'Authentication required.' });
+
+    const cleanEmail = typeof req.body?.email === 'string' ? req.body.email.toLowerCase().trim() : '';
+    if (!isValidEmailAddress(cleanEmail)) {
+      return res.status(400).json({ error: 'Kripya valid email address darj karein.' });
+    }
+
+    const availability = await getEmailOtpAvailability();
+    if (!availability.available) {
+      return res.status(503).json({ success: false, status: availability.status, error: availability.reason });
+    }
+
+    const cooldown = await checkOtpResendCooldown(cleanEmail, 'email_link');
+    if (!cooldown.allowed) {
+      return res.status(429).json({
+        success: false,
+        status: 'RESEND_COOLDOWN',
+        waitSeconds: cooldown.waitSeconds,
+        error: `Kripya ${cooldown.waitSeconds} second baad naya code mangwayein.`
+      });
+    }
+
+    const otpCode = generate6DigitEmailCode();
+    const dispatchRes = await sendEmailOtp(cleanEmail, otpCode, { purpose: 'link' });
+    if (!dispatchRes.success || !dispatchRes.accepted) {
+      return res.status(503).json({
+        success: false,
+        accepted: false,
+        status: dispatchRes.status,
+        error: dispatchRes.error || 'Email verification dispatch failed.'
+      });
+    }
+
+    await storeHashedOtp({
+      channel: 'email',
+      target: cleanEmail,
+      type: 'email_link',
+      purpose: 'link',
+      code: otpCode,
+      ttlMs: 5 * 60 * 1000,
+      cooldownMs: 60 * 1000,
+      maxAttempts: 5
+    });
+
+    return res.json({
+      success: true,
+      accepted: true,
+      deliveryConfirmed: false,
+      maskedEmail: maskEmail(cleanEmail),
+      expiresInSeconds: 300,
+      resendCooldownSeconds: 60
+    });
+  } catch (err) {
+    return res.status(500).json({ error: 'Email link OTP dispatch failed.' });
+  }
+}
+
+/**
+ * POST /api/auth/link/email
+ * Verifies the email OTP and attaches the verified email to the authenticated pilgrim account.
+ */
+async function linkEmailToAccount(req, res) {
+  try {
+    const userId = req.user?.id || req.user?.userId;
+    if (!userId) return res.status(401).json({ error: 'Authentication required.' });
+    if (!['pilgrim', 'visitor'].includes(req.user.role)) {
+      return res.status(403).json({ error: 'Only pilgrim accounts can link visitor identifiers via OTP.' });
+    }
+
+    const cleanEmail = typeof req.body?.email === 'string' ? req.body.email.toLowerCase().trim() : '';
+    const cleanCode = req.body?.code != null ? String(req.body.code).trim() : '';
+    if (!isValidEmailAddress(cleanEmail) || !/^\d{6}$/.test(cleanCode)) {
+      return res.status(400).json({ error: 'Valid email aur 6-digit OTP code zaroori hain.' });
+    }
+
+    const verification = await verifyAndConsumeOtp({
+      channel: 'email',
+      target: cleanEmail,
+      type: 'email_link',
+      submittedCode: cleanCode,
+      maxAttempts: 5
+    });
+
+    if (!verification.valid) {
+      return res.status(verification.statusCode || 400).json({
+        success: false,
+        status: verification.reason,
+        error: verification.error
+      });
+    }
+
+    const conflictUser = await User.findOne({ email: cleanEmail, _id: { $ne: userId } });
+    if (conflictUser) {
+      return res.status(409).json({
+        error: 'This verified email already belongs to another account. Automatic account merging is disabled.'
+      });
+    }
+
+    const user = await User.findById(userId);
+    if (!user) return res.status(404).json({ error: 'User account not found.' });
+
+    user.email = cleanEmail;
+    user.isEmailVerified = true;
+    if (!user.authProviders.includes('email')) user.authProviders.push('email');
+    await user.save();
+
+    const tokens = issueAuthTokens(user, res);
+    return res.json({
+      success: true,
+      verifiedEmail: maskEmail(cleanEmail),
+      token: tokens.accessToken,
+      accessToken: tokens.accessToken,
+      user: user.toSafeObject()
+    });
+  } catch (err) {
+    console.error('[Link Email Error]', err.message);
+    return res.status(500).json({ error: 'Unable to link email address.' });
+  }
+}
+
+/**
+ * ── VISITOR FLOW: LEGACY EMAIL & PASSWORD ───────────────────────────────────
  */
 
 /**
@@ -754,17 +1255,21 @@ async function registerWithEmail(req, res) {
       source: 'web'
     });
 
-    // Send email verification code
+    // Send email verification code cleanly via Brevo + keyed OTP hash
     const verifyCode = generate6DigitEmailCode();
-    await sendVerificationEmail(cleanEmail, verifyCode);
-
-    await OtpVerification.create({
-      target: cleanEmail,
-      type: 'email_verify',
-      code: verifyCode,
-      expiresAt: new Date(Date.now() + 10 * 60 * 1000),
-      resendAvailableAt: new Date(Date.now() + 30 * 1000)
-    });
+    const emailDispatch = await sendVerificationEmail(cleanEmail, verifyCode);
+    if (emailDispatch.success && emailDispatch.accepted) {
+      await storeHashedOtp({
+        channel: 'email',
+        target: cleanEmail,
+        type: 'email_verify',
+        purpose: 'verify',
+        code: verifyCode,
+        ttlMs: 5 * 60 * 1000,
+        cooldownMs: 60 * 1000,
+        maxAttempts: 5
+      });
+    }
 
     const token = createToken(newUser);
 
@@ -823,21 +1328,19 @@ async function verifyEmail(req, res) {
     }
 
     const cleanEmail = email.toLowerCase().trim();
-    const record = await OtpVerification.findOne({
+    const check = await verifyAndConsumeOtp({
+      channel: 'email',
       target: cleanEmail,
-      type: 'email_verify'
-    }).sort({ createdAt: -1 });
+      type: 'email_verify',
+      submittedCode: code,
+      maxAttempts: 5
+    });
 
-    if (!record || new Date() > record.expiresAt) {
-      return res.status(400).json({ error: 'Verification code expire ho gaya hai.' });
-    }
-
-    if (record.code !== code.trim()) {
-      return res.status(400).json({ error: 'Galat verification code.' });
+    if (!check.valid) {
+      return res.status(check.statusCode || 400).json({ error: check.error });
     }
 
     await User.updateOne({ email: cleanEmail }, { $set: { isEmailVerified: true } });
-    await OtpVerification.deleteOne({ _id: record._id });
 
     return res.json({ success: true, message: 'Email safaltapoorvak verify ho gaya!' });
   } catch (err) {
@@ -861,17 +1364,20 @@ async function forgotPassword(req, res) {
 
     if (user) {
       const resetCode = generate6DigitEmailCode();
-      await sendPasswordResetEmail(cleanEmail, resetCode);
+      const dispatch = await sendPasswordResetEmail(cleanEmail, resetCode);
 
-      await OtpVerification.deleteMany({ target: cleanEmail, type: 'password_reset' });
-
-      await OtpVerification.create({
-        target: cleanEmail,
-        type: 'password_reset',
-        code: resetCode,
-        expiresAt: new Date(Date.now() + 10 * 60 * 1000),
-        resendAvailableAt: new Date(Date.now() + 30 * 1000)
-      });
+      if (dispatch.success && dispatch.accepted) {
+        await storeHashedOtp({
+          channel: 'email',
+          target: cleanEmail,
+          type: 'password_reset',
+          purpose: 'reset',
+          code: resetCode,
+          ttlMs: 5 * 60 * 1000,
+          cooldownMs: 60 * 1000,
+          maxAttempts: 5
+        });
+      }
 
       return res.json({
         success: true,
@@ -905,17 +1411,16 @@ async function resetPassword(req, res) {
     }
 
     const cleanEmail = email.toLowerCase().trim();
-    const record = await OtpVerification.findOne({
+    const check = await verifyAndConsumeOtp({
+      channel: 'email',
       target: cleanEmail,
-      type: 'password_reset'
-    }).sort({ createdAt: -1 });
+      type: 'password_reset',
+      submittedCode: code,
+      maxAttempts: 5
+    });
 
-    if (!record || new Date() > record.expiresAt) {
-      return res.status(400).json({ error: 'Reset code expire ho chuka hai. Kripya naya code mangwayein.' });
-    }
-
-    if (record.code !== code.trim()) {
-      return res.status(400).json({ error: 'Galat reset code.' });
+    if (!check.valid) {
+      return res.status(check.statusCode || 400).json({ error: check.error });
     }
 
     const hash = await bcrypt.hash(newPassword, 10);
@@ -926,7 +1431,6 @@ async function resetPassword(req, res) {
 
     user.passwordHash = hash;
     await user.save();
-    await OtpVerification.deleteOne({ _id: record._id });
 
     return res.json({
       success: true,
@@ -953,12 +1457,12 @@ async function loginWithFirebase(req, res) {
     const verified = await verifyFirebaseIdToken(idToken);
     const { uid, email, emailVerified, name: verifiedName, picture, phone, provider } = verified;
 
-    // Search existing user by googleId, email, or phone
+    // Search existing user ONLY by verified identifiers (prevent unverified auto-merging)
     const searchConditions = [];
     if (provider.includes('google') || provider === 'google.com') {
       searchConditions.push({ googleId: uid });
     }
-    if (email) {
+    if (email && emailVerified) {
       searchConditions.push({ email });
     }
     if (phone) {
@@ -969,11 +1473,16 @@ async function loginWithFirebase(req, res) {
     let isNewUser = false;
 
     if (user) {
+      if (!['pilgrim', 'visitor'].includes(user.role)) {
+        return res.status(403).json({
+          error: 'Staff and administrator accounts must sign in using Staff / Admin credentials.'
+        });
+      }
       // Returning user: update verified states and link provider
       if ((provider.includes('google') || provider === 'google.com') && !user.googleId) {
         user.googleId = uid;
       }
-      if (email && !user.email) {
+      if (email && emailVerified && !user.email) {
         user.email = email;
       }
       if (emailVerified) {
@@ -1073,6 +1582,11 @@ async function loginWithGoogle(req, res) {
     let isNewUser = false;
 
     if (user) {
+      if (!['pilgrim', 'visitor'].includes(user.role)) {
+        return res.status(403).json({
+          error: 'Staff and administrator accounts must sign in using Staff / Admin credentials.'
+        });
+      }
       // Link Google ID if signing in with verified email for the first time
       if (!user.googleId) user.googleId = googleId;
       if (picture && !user.avatar) user.avatar = picture;
@@ -1429,13 +1943,23 @@ function requireAuth(roles = []) {
 
 module.exports = {
   seedDefaultUsers,
+  getAuthProvidersStatus,
   loginUser,
   registerVisitor,
   sendPhoneOtp,
   verifyPhoneOtp,
+  verifyPhoneWidget,
+  sendEmailOtpHandler,
+  verifyEmailOtpHandler,
+  linkPhoneToAccount,
+  sendLinkEmailOtp,
+  linkEmailToAccount,
   interimLogin,
   interimLoginLimiter,
   otpSendLimiter,
+  emailOtpSendIpLimiter,
+  emailOtpSendIdentifierLimiter,
+  otpVerifyIpLimiter,
   issueAuthTokens,
   clearAuthCookies,
   refreshToken,

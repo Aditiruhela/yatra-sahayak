@@ -40,6 +40,38 @@ The server starts and serves bookings, check-in, crowd estimates, and rule-based
 | `FESTIVAL_API_KEY` | `festivals.js`, `panchangService.js` | ShubhAI Panchang key (`shubh.live`). Seeded MongoDB festival dates preserved if invalid/missing. |
 | `FIREBASE_API_KEY`, `FIREBASE_PROJECT_ID`, `FIREBASE_AUTH_DOMAIN`, `FIREBASE_STORAGE_BUCKET`, `FIREBASE_MESSAGING_SENDER_ID`, `FIREBASE_APP_ID` | `api.js`, `firebaseAuthService.js`, `emailService.js` | Optional Firebase Auth ID token verification and dynamic Web config endpoint (`/api/auth/firebase-config`). |
 | `GOOGLE_CLIENT_ID` | `googleAuthService.js` | Optional OAuth audience check for Google Sign-In ID tokens. |
-| `RESEND_API_KEY`, `BREVO_API_KEY`, `EMAIL_FROM`, `BREVO_SENDER_EMAIL` | `emailService.js` | Optional transactional email providers for verification/password reset links. |
-| `SMS_PROVIDER` | `smsService.js` | Leave blank to keep interim login (`familyCode` + `phone`) active without paid SMS gateways. |
+| `OTP_HMAC_SECRET` | `otpSecurityService.js` | Application HMAC-SHA256 secret for keying hashed single-use OTPs. Auto-generated in `render.yaml`. |
+| `PHONE_EMAIL_CLIENT_ID`, `PHONE_EMAIL_API_KEY`, `PHONE_EMAIL_DAILY_CAP`, `PHONE_EMAIL_MONTHLY_CAP`, `PHONE_EMAIL_FREE_EXPIRES_AT` | `smsService.js`, `LoginPage.jsx` | Phone.Email free-tier `+91` SMS widget verification (`1,000/month` free for first 6 months) and automatic expiry/quota shutoff. |
+| `BREVO_API_KEY`, `BREVO_SENDER_EMAIL`, `BREVO_SENDER_NAME`, `BREVO_DAILY_CAP`, `BREVO_MONTHLY_CAP` | `emailService.js`, `authController.js` | Brevo Transactional Email OTP HTTPS API (300/day free tier; default `290` safety cap) using a verified Brevo sender. |
+| `RESEND_API_KEY`, `EMAIL_FROM` | `emailService.js` | Legacy optional email gateway settings. |
+| `SMS_PROVIDER` | `smsService.js` | Leave blank when using Phone.Email or interim family-code login. |
 | `PRIVACY_RELEASE_WINDOW_MS` | `privacyService.js` | Differential privacy release cache window in ms (default `300000` / 5 min). |
+
+---
+
+## Dual-Channel Free-Tier OTP Setup (Phone.Email + Brevo)
+
+Both external OTP providers are **optional** on boot: when omitted or when free limits expire, Yatra Sahayak preserves Family Code Login and falls back to the active channel without billing or fake OTP responses.
+
+### 1. Mobile (`+91`) SMS Verification — Phone.Email (`1,000 SMS/month` for first 6 months)
+1. Visit `https://www.phone.email/` and open the [Phone.Email Admin Dashboard](https://admin.phone.email) to sign in / create a free developer account (do not add a payment card).
+2. In your dashboard **Profile Details** / domain settings, register both `http://localhost:5173` (local dev) and your exact Render web domain (e.g. `https://<your-render-service>.onrender.com`, without trailing slash) as authorized domains so the verification button works in browsers.
+3. Copy your `CLIENT_ID` and `API_KEY` from **Profile Details**.
+4. Configure local [`mern/server/.env`](../mern/server/.env) and **Render Dashboard → Environment**:
+   - `PHONE_EMAIL_CLIENT_ID` = `<your Client ID>`
+   - `PHONE_EMAIL_API_KEY` = `<your API Key>`
+   - `PHONE_EMAIL_DAILY_CAP` = `40` (optional daily safety guardrail)
+   - `PHONE_EMAIL_MONTHLY_CAP` = `1000` (free India SMS cap)
+   - `PHONE_EMAIL_FREE_EXPIRES_AT` = `YYYY-MM-DD` (set to 6 months after registration so SMS disables automatically before any paid charge)
+
+### 2. Transactional Email OTP — Brevo (`300 emails/day` free, zero credit card)
+1. Create a free account at `https://www.brevo.com/` (no credit card required for the Free plan).
+2. Open your profile menu → **Senders, Domains & Dedicated IPs → Senders → + Add a sender**, enter `Yatra Sahayak` as From Name and your sender email, then verify ownership with Brevo's email code (note: authenticating a custom domain with DKIM/DMARC under **Domains** gives the best inbox delivery vs. `@gmail.com` senders, which may face DMARC/spam rewriting).
+3. Open **Settings → SMTP & API → API Keys & MCP → Generate API key**, name it `yatra-sahayak-render`, and copy the key once displayed.
+4. Configure local [`mern/server/.env`](../mern/server/.env) and **Render Dashboard → Environment**:
+   - `BREVO_API_KEY` = `<your Brevo v3 API key>`
+   - `BREVO_SENDER_EMAIL` = `<exact verified sender email>`
+   - `BREVO_SENDER_NAME` = `Yatra Sahayak`
+   - `BREVO_DAILY_CAP` = `290`
+   - `BREVO_MONTHLY_CAP` = `8700`
+   - `OTP_HMAC_SECRET` = `<already auto-generated in Render Blueprint & local .env>`

@@ -35,11 +35,16 @@ const PORT = parseInt(env.PORT, 10) || 8000;
 // Render and reverse-proxy deployments terminate TLS upstream and set X-Forwarded-* headers.
 app.set('trust proxy', 1);
 
-// 2. Security Headers (preserve QR/canvas data & blob image rendering)
+// 2. Security Headers (preserve QR/canvas data & allow official Phone.Email widget domain)
 app.use(helmet({
   contentSecurityPolicy: {
     directives: {
-      imgSrc: ["'self'", 'data:', 'blob:']
+      defaultSrc: ["'self'"],
+      scriptSrc: ["'self'", 'https://www.phone.email', 'https://auth.phone.email'],
+      frameSrc: ["'self'", 'https://www.phone.email', 'https://auth.phone.email', 'https://user.phone.email'],
+      connectSrc: ["'self'", 'https://www.phone.email', 'https://auth.phone.email', 'https://user.phone.email'],
+      imgSrc: ["'self'", 'data:', 'blob:', 'https://*.phone.email'],
+      styleSrc: ["'self'", 'https:', "'unsafe-inline'"]
     }
   }
 }));
