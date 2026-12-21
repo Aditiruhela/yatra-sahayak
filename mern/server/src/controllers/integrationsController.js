@@ -58,18 +58,25 @@ async function getIntegrationsStatus(req, res) {
           forecastWindowDays: weatherHealth.forecastWindowDays
         },
         festivals: {
-          name: 'ShubhAI Panchang Festival Calendar',
+          name: 'Mathura Temple Panchang & Festival Calendar',
           status: festivalHealth.status,
+          externalSyncEnabled: festivalHealth.externalSyncEnabled,
+          externalApiStatus: festivalHealth.externalApiStatus,
           errorType: festivalHealth.errorType,
           errorMessage: festivalHealth.errorMessage,
+          calculationSource: festivalHealth.calculationSource,
           lastSuccessAt: festivalHealth.lastSuccessAt,
           lastAttemptAt: festivalHealth.lastAttemptAt,
           nextScheduledRefresh: festivalHealth.nextScheduledRefresh,
           availableYears: festivalHealth.availableYears,
           totalFestivalDates: festivalHealth.totalFestivalDates,
           festivalCount: festivalHealth.totalFestivalDates,
+          verifiedCount: festivalHealth.verifiedCount,
+          calculatedCount: festivalHealth.calculatedCount,
+          reviewRequiredCount: festivalHealth.reviewRequiredCount,
+          reviewRequiredEntries: festivalHealth.reviewRequiredEntries,
           yearsSummary: festivalHealth.yearsSummary,
-          provider: 'ShubhAI Panchang / Verified MongoDB Store'
+          provider: festivalHealth.calculationSource
         },
         assistant: {
           name: 'AI Darshan Assistant',

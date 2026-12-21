@@ -30,6 +30,7 @@ const envSchema = z.object({
   GEMINI_MODEL: z.string().default('gemini-3.5-flash-lite'),
   OPENWEATHER_API_KEY: z.string().optional(),
   FESTIVAL_API_KEY: z.string().optional(),
+  FESTIVAL_EXTERNAL_SYNC: z.string().default('false'),
   FIREBASE_API_KEY: z.string().optional(),
   FIREBASE_PROJECT_ID: z.string().optional(),
   FIREBASE_AUTH_DOMAIN: z.string().optional(),

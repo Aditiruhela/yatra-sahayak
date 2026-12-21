@@ -51,9 +51,12 @@ export default function MyBookingsPage({ authUser, onNavigate, onLoginClick }) {
   const [cloakroomReceipt, setCloakroomReceipt] = useState(null);
 
   const todayStr = getTodayLocalIso();
+  const authAccountKey = authUser?.token
+    ? (authUser.id || authUser.visitorId || authUser.email || authUser.phone || authUser.username || 'authenticated')
+    : null;
 
   const loadAccountBookings = useCallback(async () => {
-    if (!authUser?.token) return;
+    if (!authAccountKey) return;
     setAccountLoading(true);
     setError('');
     try {
@@ -73,17 +76,18 @@ export default function MyBookingsPage({ authUser, onNavigate, onLoginClick }) {
     } finally {
       setAccountLoading(false);
     }
-  }, [authUser, mb.sessionExpired]);
+  }, [authAccountKey, mb.sessionExpired]);
 
   useEffect(() => {
-    if (authUser?.token) {
+    if (authAccountKey) {
       setShowLegacySearch(false);
       loadAccountBookings();
     } else {
       setAccountBookings(null);
+      setMyDeposits([]);
       setShowLegacySearch(true);
     }
-  }, [authUser, loadAccountBookings]);
+  }, [authAccountKey, loadAccountBookings]);
 
   const handleVerifyAndFetch = async (e) => {
     e.preventDefault();

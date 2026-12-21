@@ -187,14 +187,13 @@ CloakroomDepositSchema.index({ status: 1, scheduledDeadlineUtc: 1 });
 CloakroomDepositSchema.index({ createdAt: -1 });
 CloakroomDepositSchema.index({ 'payments.idempotencyKey': 1 });
 
-CloakroomDepositSchema.pre('save', function(next) {
+CloakroomDepositSchema.pre('save', async function() {
   this.updatedAt = new Date();
   if (this.status === 'returned') {
     this.activeBookingKey = undefined;
   } else if (!this.activeBookingKey && this.bookingId) {
     this.activeBookingKey = this.bookingId;
   }
-  next();
 });
 
 module.exports = mongoose.model('CloakroomDeposit', CloakroomDepositSchema);

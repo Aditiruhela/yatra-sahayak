@@ -25,13 +25,26 @@ export const occupancyService = {
    */
   subscribeLiveOccupancy({ onData, onConnectionChange }) {
     let closed = false;
+    let unloading = false;
     let source = null;
     let reconnectTimer = null;
     let pollTimer = null;
     let backoffMs = 2000;
 
+    const handleBeforeUnload = () => {
+      unloading = true;
+      closed = true;
+      if (source) source.close();
+      if (reconnectTimer) clearTimeout(reconnectTimer);
+      if (pollTimer) clearInterval(pollTimer);
+    };
+
+    if (typeof window !== 'undefined' && typeof window.addEventListener === 'function') {
+      window.addEventListener('beforeunload', handleBeforeUnload);
+    }
+
     const triggerPoll = async () => {
-      if (closed) return;
+      if (closed || unloading) return;
       try {
         const res = await this.getLiveOccupancy(false);
         if (!closed && onData) onData(res);
@@ -42,13 +55,13 @@ export const occupancyService = {
     };
 
     const startPolling = () => {
-      if (pollTimer || closed) return;
+      if (pollTimer || closed || unloading) return;
       triggerPoll();
       pollTimer = setInterval(triggerPoll, 15000);
     };
 
     const connectSse = () => {
-      if (closed || typeof window === 'undefined' || typeof window.EventSource === 'undefined') {
+      if (closed || unloading || typeof window === 'undefined' || typeof window.EventSource === 'undefined') {
         startPolling();
         return;
       }
@@ -62,7 +75,7 @@ export const occupancyService = {
       }
 
       source.addEventListener('occupancy', (ev) => {
-        if (closed) return;
+        if (closed || unloading) return;
         backoffMs = 2000;
         if (onConnectionChange) onConnectionChange('live');
         try {
@@ -72,19 +85,18 @@ export const occupancyService = {
       });
 
       source.onerror = () => {
-        if (closed) return;
+        if (closed || unloading) return;
         if (source) {
           source.close();
           source = null;
         }
         if (onConnectionChange) onConnectionChange('reconnecting');
-        startPolling();
         reconnectTimer = setTimeout(() => {
-          if (!closed) {
-            backoffMs = Math.min(30000, backoffMs * 2);
-            connectSse();
-          }
-        }, backoffMs);
+          if (closed || unloading) return;
+          startPolling();
+          backoffMs = Math.min(30000, backoffMs * 2);
+          connectSse();
+        }, Math.min(backoffMs, 400));
       };
     };
 
@@ -92,6 +104,9 @@ export const occupancyService = {
 
     return () => {
       closed = true;
+      if (typeof window !== 'undefined' && typeof window.removeEventListener === 'function') {
+        window.removeEventListener('beforeunload', handleBeforeUnload);
+      }
       if (source) source.close();
       if (reconnectTimer) clearTimeout(reconnectTimer);
       if (pollTimer) clearInterval(pollTimer);

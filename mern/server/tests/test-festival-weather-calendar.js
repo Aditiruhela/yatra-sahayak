@@ -23,9 +23,10 @@ const weatherIntegration = require('../src/integrations/weather');
 const { invalidateFestivalCache, getSlotDefinitions, getSlotTimeBounds, evaluateSlotLifecycle, getKolkataTime } = require('../src/services/slotsEngine');
 const { createBooking, cancelBooking, getSlots } = require('../src/controllers/bookingController');
 const { bookAtCounter } = require('../src/controllers/counterController');
-const { checkinGate, lookupFamilyPass, recordGateAction } = require('../src/controllers/checkinController');
-const { predictCrowdDetails, crowdToColor } = require('../src/services/crowdEngine');
+const { lookupFamilyPass } = require('../src/controllers/checkinController');
+const { predictCrowdDetails } = require('../src/services/crowdEngine');
 const { resetAllResilienceState } = require('../src/utils/llmResilience');
+const mathuraPanchangEngine = require('../src/services/mathuraPanchangEngine');
 
 let passed = 0;
 function pass(label) {
@@ -41,6 +42,7 @@ async function run() {
   await connectDB();
 
   const prevFestKey = process.env.FESTIVAL_API_KEY;
+  const prevExtSync = process.env.FESTIVAL_EXTERNAL_SYNC;
   const prevOwKey = process.env.OPENWEATHER_API_KEY;
   const origFetch = global.fetch;
 
@@ -72,20 +74,40 @@ async function run() {
     });
     const staffToken = (await staffLogin.json()).token;
 
-    // ── 1. Empty MongoDB + Missing/Invalid FESTIVAL_API_KEY -> Dec 2026 & Jan 2027 verified ──
+    // ── 1. Empty MongoDB + Disabled/Missing FESTIVAL_API_KEY -> Zero External Calls & Offline Verified ──
     await Promise.all([Festival.deleteMany({}), Config.deleteMany({}), WeatherCache.deleteMany({}), Slot.deleteMany({})]);
     invalidateFestivalCache();
-    festivalsIntegration.resetIntegrationState();
     delete process.env.FESTIVAL_API_KEY;
+    delete process.env.FESTIVAL_EXTERNAL_SYNC;
     delete process.env.OPENWEATHER_API_KEY;
+    festivalsIntegration.resetIntegrationState();
     weatherIntegration.resetIntegrationState();
     resetAllResilienceState();
+
+    let unconfiguredExternalCalls = 0;
+    global.fetch = async (url, opts) => {
+      if (String(url).includes('shubh.live')) unconfiguredExternalCalls++;
+      return origFetch(url, opts);
+    };
+
+    // Even if an obsolete leftover FESTIVAL_API_KEY exists, external calls MUST stay OFF unless FESTIVAL_EXTERNAL_SYNC=true
+    process.env.FESTIVAL_API_KEY = 'stale_leftover_obsolete_key';
+    festivalsIntegration.resetIntegrationState();
+    const syncDisabled2026 = await festivalsIntegration.syncFestivals({ year: 2026, force: true });
+    assert.strictEqual(syncDisabled2026.success, true);
+    assert.strictEqual(syncDisabled2026.externalApiStatus, 'DISABLED');
+    assert.strictEqual(syncDisabled2026.status, 'OFFLINE VERIFIED');
+    assert.strictEqual(unconfiguredExternalCalls, 0, 'External ShubhAI API must not be called when opted out despite stale key');
+    delete process.env.FESTIVAL_API_KEY;
+    festivalsIntegration.resetIntegrationState();
 
     const dec2026Res = await fetch(`${baseUrl}/calendar/month?year=2026&month=12`);
     assert.strictEqual(dec2026Res.status, 200);
     const dec2026 = await dec2026Res.json();
-    assert.strictEqual(dec2026.festivalDataStatus, 'verified_baseline');
+    assert.strictEqual(dec2026.festivalDataStatus, 'OFFLINE VERIFIED');
+    assert.strictEqual(dec2026.externalApiStatus, 'DISABLED');
     const dec20 = dec2026.days.find(d => d.dateStr === '2026-12-20');
+    assert(Array.isArray(dec20.festivalNames) && dec20.festivalNames.length >= 2, 'Same-date multi-festivals (Mokshada Ekadashi & Gita Jayanti) must preserve names');
     const dec19 = dec2026.days.find(d => d.dateStr === '2026-12-19');
     const dec18 = dec2026.days.find(d => d.dateStr === '2026-12-18');
     const dec17 = dec2026.days.find(d => d.dateStr === '2026-12-17');
@@ -103,12 +125,13 @@ async function run() {
     assert.strictEqual(dec04.level, 'green', 'General observance (Utpanna Ekadashi) must not become major crowd spike');
     assert.strictEqual(dec31.level, 'green', 'Minor Jan 3 Ekadashi must not artificially inflate Dec 31 into yellow/red');
     assert(dec20.reason && dec20.reason.includes('Mokshada Ekadashi'));
-    pass('1. December 2026 calendar on empty DB loads verified baseline with tiered green/yellow/red predictions');
+    pass('1. December 2026 offline calendar on empty DB loads OFFLINE VERIFIED with zero external API calls');
 
-    // ── 2. January 2027 & Future Year Rollover + Unverified Year Safety ─────
+    // ── 2. Jan 2027 Rollover, Leap Year 2028, 2029 Adhik Maas & Unsupported 2045 Safety ──
     const jan2027Res = await fetch(`${baseUrl}/calendar/month?year=2027&month=1`);
     assert.strictEqual(jan2027Res.status, 200);
     const jan2027 = await jan2027Res.json();
+    assert.strictEqual(jan2027.festivalDataStatus, 'OFFLINE VERIFIED');
     const jan03 = jan2027.days.find(d => d.dateStr === '2027-01-03');
     const jan12 = jan2027.days.find(d => d.dateStr === '2027-01-12');
     const jan15 = jan2027.days.find(d => d.dateStr === '2027-01-15');
@@ -118,29 +141,55 @@ async function run() {
     assert.strictEqual(jan15.level, 'red');
     assert.strictEqual(jan12.level, 'yellow', '3 days before major Makar Sankranti must reflect yellow proximity');
 
-    // Unverified future year 2029 must NOT fabricate festival dates
-    const jan2029Res = await fetch(`${baseUrl}/calendar/month?year=2029&month=1`);
-    const jan2029 = await jan2029Res.json();
-    assert.strictEqual(jan2029.festivalDataStatus, 'incomplete');
-    assert.strictEqual(jan2029.festivalCountForYear, 0);
-    assert(jan2029.days.every(d => d.isFestival === false && d.dataStatus === 'incomplete' && d.isEstimate === true));
-    pass('2. January 2027 rollover loads verified Mathura festivals & tiers; unverified future years never fabricate dates');
+    // 2028 leap year & verified Mathura regional dates (Janmashtami 2028-08-13, Radhashtami 2028-08-27)
+    const feb2028 = await (await fetch(`${baseUrl}/calendar/month?year=2028&month=2`)).json();
+    assert.strictEqual(feb2028.days.length, 29, '2028 leap year February must contain 29 days');
+    assert(['PARTIAL COVERAGE', 'REVIEW REQUIRED', 'OFFLINE VERIFIED'].includes(feb2028.festivalDataStatus));
+    const aug2028 = await (await fetch(`${baseUrl}/calendar/month?year=2028&month=8`)).json();
+    const janm2028 = aug2028.days.find(d => d.dateStr === '2028-08-13');
+    const radha2028 = aug2028.days.find(d => d.dateStr === '2028-08-27');
+    assert.strictEqual(janm2028.isFestival, true);
+    assert(janm2028.festivalName.includes('Janmashtami'), '2028-08-13 must be Vaishnava Janmashtami');
+    assert.strictEqual(janm2028.hasExtendedHours, true);
+    assert.strictEqual(radha2028.isFestival, true);
+    assert(radha2028.festivalName.includes('Radhashtami'), '2028-08-27 must be Mathura Radhashtami');
+
+    // 2029 Adhik Chaitra Maas handling (2029-03 should show Papmochani & Padmini Ekadashi; Ram Navami falls on 2029-04-23)
+    const mar2029 = await (await fetch(`${baseUrl}/calendar/month?year=2029&month=3`)).json();
+    assert(['CALCULATED', 'REVIEW REQUIRED', 'PARTIAL COVERAGE'].includes(mar2029.festivalDataStatus));
+    const mar26 = mar2029.days.find(d => d.dateStr === '2029-03-26');
+    assert.strictEqual(mar26.isFestival, true);
+    assert(/Padmini|Adhik/i.test(mar26.festivalName || ''), `Expected Padmini (Adhik) Ekadashi on 2029-03-26, got ${mar26.festivalName}`);
+    const apr2029 = await (await fetch(`${baseUrl}/calendar/month?year=2029&month=4`)).json();
+    const ramNavami2029 = apr2029.days.find(d => d.festivalName && d.festivalName.includes('Ram Navami'));
+    assert(ramNavami2029 && ramNavami2029.dateStr === '2029-04-23', 'Ram Navami 2029 after Adhik Chaitra must fall in Shuddha Chaitra (2029-04-23)');
+
+    // Out-of-horizon far future year (2045) must explicitly report UNAVAILABLE / incomplete & NEVER fabricate dates
+    const jan2045Res = await fetch(`${baseUrl}/calendar/month?year=2045&month=1`);
+    const jan2045 = await jan2045Res.json();
+    assert.strictEqual(jan2045.festivalDataStatus, 'UNAVAILABLE');
+    assert.strictEqual(jan2045.festivalCountForYear, 0);
+    assert(jan2045.days.every(d => d.isFestival === false && d.dataStatus === 'incomplete' && d.isEstimate === true));
+    pass('2. Jan 2027, Leap 2028 Mathura regional, 2029 Adhik Chaitra & UNAVAILABLE 2045 horizon checks verified');
 
     // ── 3. Error Classification (401, 403, 429, invalid JSON, outage) & Year Isolation ──
     // Seed custom 2026 date to prove failed syncs preserve existing data and never delete another year
     await festivalsIntegration.addFestivalDate('2026-12-28', 2026, 'Custom Temple Mahotsav');
 
-    // 3a. HTTP 401 -> INVALID_KEY + preserves existing dates
+    // 3a. HTTP 401 -> INVALID_KEY diagnostic warning + preserves offline OFFLINE VERIFIED dates (never falsely LIVE)
     global.fetch = async (url, opts) => {
       if (String(url).includes('shubh.live')) {
         return { ok: false, status: 401, text: async () => JSON.stringify({ error: 'Invalid or inactive API key.' }) };
       }
       return origFetch(url, opts);
     };
+    process.env.FESTIVAL_EXTERNAL_SYNC = 'true';
     process.env.FESTIVAL_API_KEY = 'invalid_test_key_401';
     festivalsIntegration.resetIntegrationState();
     const res401 = await festivalsIntegration.syncFestivals({ year: 2026, force: true });
-    assert.strictEqual(res401.status, 'FALLBACK');
+    assert.strictEqual(res401.success, false);
+    assert.notStrictEqual(res401.status, 'LIVE API', 'Invalid API key must never report LIVE API');
+    assert.strictEqual(res401.externalApiStatus, 'INVALID_KEY');
     assert.strictEqual(res401.errorType, 'INVALID_KEY');
     assert(res401.dates.includes('2026-12-28'), '401 must preserve existing 2026 dates');
 
@@ -197,7 +246,8 @@ async function run() {
     festivalsIntegration.resetIntegrationState();
     const res2027Live = await festivalsIntegration.syncFestivals({ year: 2027, force: true });
     assert.strictEqual(res2027Live.success, true);
-    assert.strictEqual(res2027Live.status, 'LIVE');
+    assert(['LIVE API', 'REVIEW REQUIRED'].includes(res2027Live.status));
+    assert.strictEqual(res2027Live.externalApiStatus, 'LIVE');
     const doc2026After = await Festival.findOne({ year: 2026 }).lean();
     assert(doc2026After.dates.includes('2026-12-28'), 'Syncing 2027 must not delete 2026 festival dates');
 
@@ -454,6 +504,7 @@ async function run() {
       }
       return origFetch(url, opts);
     };
+    process.env.FESTIVAL_EXTERNAL_SYNC = 'true';
     process.env.FESTIVAL_API_KEY = 'valid_test_key_merge';
     festivalsIntegration.resetIntegrationState();
     const synced2027 = await festivalsIntegration.syncFestivals({ year: 2027, force: true });
@@ -550,6 +601,7 @@ async function run() {
       // Counter walk-in for currently active 12 AM slot (f_slot18) succeeds at 00:30 AM IST!
       const cActiveRes = mockRes();
       await bookAtCounter({
+        headers: {},
         body: {
           familyName: 'Counter Midnight Walkin',
           visitDate: serviceDate,
@@ -563,12 +615,108 @@ async function run() {
     }
     pass('9. Midnight gate lookup, online cutoff vs active counter walk-in at 00:30 AM IST verified');
 
+    // ── 10. Multi-festival Merge, Admin Approval, & Restart Persistence ──────
+    // Same-date merge preserves multiple names and highest impact
+    const mergedItem = mathuraPanchangEngine.mergeSameDateItems(
+      { date: '2029-11-05', name: 'Observance Vrat', festivalNames: ['Observance Vrat'], crowdImpact: 'observance', extendedHours: false, slotCapacity: null },
+      { date: '2029-11-05', name: 'Diwali / Deepawali', festivalNames: ['Diwali / Deepawali'], crowdImpact: 'major', extendedHours: true, slotCapacity: 784 }
+    );
+    assert.strictEqual(mergedItem.crowdImpact, 'major');
+    assert.strictEqual(mergedItem.extendedHours, true);
+    assert.strictEqual(mergedItem.festivalNames.length, 2);
+
+    // Prepare 2029 cleanly: verify unapproved calculated 2029-04-23 Ram Navami CANNOT alter operational hours/capacity BEFORE Admin approval!
+    delete process.env.FESTIVAL_EXTERNAL_SYNC;
+    delete process.env.FESTIVAL_API_KEY;
+    festivalsIntegration.resetIntegrationState();
+    await Festival.deleteMany({ year: 2029 });
+    invalidateFestivalCache();
+
+    const preApproveSlotsRes = await fetch(`${baseUrl}/calendar/slots?date=2029-04-23`);
+    const preApproveSlots = await preApproveSlotsRes.json();
+    assert.strictEqual(preApproveSlots.isFestival, true, '2029-04-23 calendar identifies Ram Navami prediction');
+    assert.strictEqual(preApproveSlots.hasExtendedHours, false, 'Unapproved calculated festival MUST NOT silently alter booking hours');
+    assert.strictEqual(preApproveSlots.configuredCapacity, 370, 'Unapproved calculated festival MUST keep default slot capacity');
+
+    await fetch(`${baseUrl}/festivals?year=2029`, { headers: { Authorization: `Bearer ${adminToken}` } });
+    const approveRes = await fetch(`${baseUrl}/festivals/approve`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json', Authorization: `Bearer ${adminToken}` },
+      body: JSON.stringify({ year: 2029, approveAll: true })
+    });
+    assert.strictEqual(approveRes.status, 200);
+    const approved2029 = (await approveRes.json()).result;
+    assert.strictEqual(approved2029.reviewRequiredCount, 0, 'All 2029 pending review flags must clear after Admin approval');
+    assert.strictEqual(approved2029.status, 'PARTIAL COVERAGE', 'Admin-approved + calculated 2029 entries truthfully reflect PARTIAL COVERAGE');
+
+    const postApproveSlotsRes = await fetch(`${baseUrl}/calendar/slots?date=2029-04-23`);
+    const postApproveSlots = await postApproveSlotsRes.json();
+    assert.strictEqual(postApproveSlots.hasExtendedHours, true, 'Approved 2029-04-23 Ram Navami activates extended 7AM-2AM schedule');
+    assert.strictEqual(postApproveSlots.configuredCapacity, 784, 'Approved 2029-04-23 Ram Navami activates 784 slot capacity');
+
+    // Restart simulation: reset in-memory state/caches and verify Mongo persistence + invalid key diagnostic warning
+    invalidateFestivalCache();
+    delete process.env.FESTIVAL_API_KEY;
+    festivalsIntegration.resetIntegrationState();
+    const afterRestartInt = await (await fetch(`${baseUrl}/admin/integrations`, {
+      headers: { Authorization: `Bearer ${adminToken}` }
+    })).json();
+    assert.strictEqual(afterRestartInt.integrations.festivals.externalSyncEnabled, false);
+    assert.strictEqual(afterRestartInt.integrations.festivals.externalApiStatus, 'DISABLED');
+    assert(afterRestartInt.integrations.festivals.calculationSource.includes('panchangam-js'));
+    assert(afterRestartInt.integrations.festivals.availableYears.includes(2029));
+
+    // Re-sync with disabled external sync must preserve Admin approvals
+    const resync2029 = await festivalsIntegration.syncFestivals({ year: 2029, force: true });
+    assert.strictEqual(resync2029.status, 'PARTIAL COVERAGE');
+    assert.strictEqual(resync2029.reviewRequiredCount, 0);
+    pass('10. Multi-festival date merging, Admin approval workflow & restart DB persistence verified');
+
+    // ── 11. Concurrent Calendar & Slot Requests Without Race Conditions ────
+    await Festival.deleteMany({ year: { $in: [2028, 2029, 2030] } });
+    invalidateFestivalCache();
+    const concurrentCalls = [
+      fetch(`${baseUrl}/calendar/month?year=2028&month=8`),
+      fetch(`${baseUrl}/calendar/month?year=2028&month=10`),
+      fetch(`${baseUrl}/calendar/month?year=2029&month=3`),
+      fetch(`${baseUrl}/calendar/month?year=2030&month=1`),
+      fetch(`${baseUrl}/calendar/slots?date=2028-08-13`),
+      fetch(`${baseUrl}/calendar/slots?date=2029-03-26`),
+      fetch(`${baseUrl}/crowd/forecast`),
+      fetch(`${baseUrl}/calendar/month?year=2028&month=8`),
+      fetch(`${baseUrl}/calendar/month?year=2029&month=3`),
+      fetch(`${baseUrl}/calendar/month?year=2045&month=1`)
+    ];
+    const concurrentResponses = await Promise.all(concurrentCalls);
+    assert(concurrentResponses.every(r => r.status === 200), 'All concurrent calendar/slot/forecast requests must return HTTP 200');
+    pass('11. Concurrent multi-year calendar & slot requests completed cleanly (10/10 HTTP 200)');
+
+    // ── 12. AI Assistant Festival Grounded Response Without FESTIVAL_API_KEY ──
+    const chatFestRes = await fetch(`${baseUrl}/chat`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ message: 'next festival kab hai?' })
+    });
+    assert.strictEqual(chatFestRes.status, 200);
+    const chatFestJson = await chatFestRes.json();
+    assert(chatFestJson.reply && /202\d-\d{2}-\d{2}/.test(chatFestJson.reply), 'AI assistant must answer next festival offline cleanly');
+    const chat2028Res = await fetch(`${baseUrl}/chat`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ message: '2028-08-13 ko kya festival hai aur slots batao' })
+    });
+    assert.strictEqual(chat2028Res.status, 200);
+    const chat2028Json = await chat2028Res.json();
+    assert(chat2028Json.reply && chat2028Json.reply.includes('Janmashtami'), 'AI assistant must report 2028-08-13 Janmashtami offline');
+    pass('12. AI assistant grounded festival responses verified offline (upcoming + 2028-08-13 Janmashtami)');
+
     console.log(`\n════════════════════════════════════════════════════════════`);
-    console.log(`   FESTIVAL, WEATHER & CALENDAR SUITE PASSED (${passed}/9)`);
+    console.log(`   FESTIVAL, WEATHER & CALENDAR SUITE PASSED (${passed}/12)`);
     console.log(`════════════════════════════════════════════════════════════\n`);
   } finally {
     global.fetch = origFetch;
     if (prevFestKey !== undefined) process.env.FESTIVAL_API_KEY = prevFestKey; else delete process.env.FESTIVAL_API_KEY;
+    if (prevExtSync !== undefined) process.env.FESTIVAL_EXTERNAL_SYNC = prevExtSync; else delete process.env.FESTIVAL_EXTERNAL_SYNC;
     if (prevOwKey !== undefined) process.env.OPENWEATHER_API_KEY = prevOwKey; else delete process.env.OPENWEATHER_API_KEY;
     await User.deleteMany({ username: /^test_fw_/ }).catch(() => {});
     server.close();

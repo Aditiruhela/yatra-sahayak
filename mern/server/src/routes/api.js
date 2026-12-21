@@ -11,6 +11,7 @@ const {
 const {
   addFestivalDate,
   updateFestivalDate,
+  approveFestivalDate,
   removeFestivalDate,
   fetchFestivals,
   syncFestivals,
@@ -40,6 +41,7 @@ const {
   sendLinkEmailOtp,
   linkEmailToAccount,
   interimLogin,
+  loginIpLimiter,
   interimLoginLimiter,
   otpSendLimiter,
   emailOtpSendIpLimiter,
@@ -125,8 +127,8 @@ router.get('/health', (req, res) =>
 
 // ── Auth & Registration ─────────────────────────────────────────────────────
 // Universal Login (Phone, Email, or Username + Password)
-router.post('/auth/login', loginUser);
-router.post('/auth/register-visitor', registerVisitor);
+router.post('/auth/login', loginIpLimiter, loginUser);
+router.post('/auth/register-visitor', loginIpLimiter, registerVisitor);
 
 // Interim Pilgrim Login (Family Code + Phone Number, rate-limited to 5/hr/IP+code)
 router.post('/auth/interim-login', interimLoginLimiter, interimLogin);
@@ -154,8 +156,8 @@ router.post('/auth/link/email/send-otp', requireAuth(['pilgrim', 'visitor']), em
 router.post('/auth/link/email', requireAuth(['pilgrim', 'visitor']), otpVerifyIpLimiter, linkEmailToAccount);
 
 // Legacy Email & Password helpers
-router.post('/auth/email/register', registerWithEmail);
-router.post('/auth/email/login', loginWithEmail);
+router.post('/auth/email/register', loginIpLimiter, registerWithEmail);
+router.post('/auth/email/login', loginIpLimiter, loginWithEmail);
 router.post('/auth/email/verify', verifyEmail);
 router.post('/auth/email/forgot-password', forgotPassword);
 router.post('/auth/email/reset-password', resetPassword);
@@ -324,7 +326,8 @@ router.post('/festivals/sync', requireAuth(['admin']), async (req, res) => {
 router.post('/festivals/date', requireAuth(['admin']), async (req, res) => {
   try {
     const { date, year, name, crowdImpact, extendedHours, slotCapacity } = req.body || {};
-    const result = await addFestivalDate(date, year, name, { crowdImpact, extendedHours, slotCapacity });
+    const approvedBy = req.user?.username || req.user?.email || 'admin';
+    const result = await addFestivalDate(date, year, name, { crowdImpact, extendedHours, slotCapacity, approvedBy });
     return res.json({ success: true, result });
   } catch (err) {
     return res.status(400).json({ error: err.message });
@@ -334,7 +337,19 @@ router.post('/festivals/date', requireAuth(['admin']), async (req, res) => {
 router.put('/festivals/date', requireAuth(['admin']), async (req, res) => {
   try {
     const { oldDate, date, name, year, crowdImpact, extendedHours, slotCapacity } = req.body || {};
-    const result = await updateFestivalDate({ oldDate, date, name, year, crowdImpact, extendedHours, slotCapacity });
+    const approvedBy = req.user?.username || req.user?.email || 'admin';
+    const result = await updateFestivalDate({ oldDate, date, name, year, crowdImpact, extendedHours, slotCapacity, approvedBy });
+    return res.json({ success: true, result });
+  } catch (err) {
+    return res.status(400).json({ error: err.message });
+  }
+});
+
+router.post('/festivals/approve', requireAuth(['admin']), async (req, res) => {
+  try {
+    const { date, year, approveAll } = req.body || {};
+    const approvedBy = req.user?.username || req.user?.email || 'admin';
+    const result = await approveFestivalDate({ date, year, approveAll: Boolean(approveAll), approvedBy });
     return res.json({ success: true, result });
   } catch (err) {
     return res.status(400).json({ error: err.message });

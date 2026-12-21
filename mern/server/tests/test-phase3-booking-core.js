@@ -234,7 +234,7 @@ async function testPhase3() {
         familyName: 'MultiBooking Family 2',
         leadPhone: sharedPhone,
         accessPin: '4829',
-        visitDate: '2028-11-02',
+        visitDate: '2028-11-05',
         slotCode: 'n_slot2',
         members: [{ name: 'Member B' }]
       })

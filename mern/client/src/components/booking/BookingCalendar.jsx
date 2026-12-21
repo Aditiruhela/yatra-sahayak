@@ -18,6 +18,16 @@ const DATA_STATUS_LABEL = {
   incomplete: 'Incomplete Festival Estimate'
 };
 
+const FESTIVAL_STATUS_BADGE = {
+  'LIVE API': { tone: 'green', label: 'Live API' },
+  'OFFLINE VERIFIED': { tone: 'green', label: 'Offline Verified' },
+  'CALCULATED': { tone: 'yellow', label: 'Calculated Panchang' },
+  'PARTIAL COVERAGE': { tone: 'yellow', label: 'Verified + Calculated' },
+  'REVIEW REQUIRED': { tone: 'yellow', label: 'Review Required' },
+  'UNAVAILABLE': { tone: 'red', label: 'Festival Data Unavailable' },
+  incomplete: { tone: 'yellow', label: 'Incomplete Data' }
+};
+
 export default function BookingCalendar({ selectedDate, onSelectDate, onSelectedDayInfo }) {
   const { copy } = useLanguage();
   const calCopy = copy.booking?.calendar || {};
@@ -114,7 +124,9 @@ export default function BookingCalendar({ selectedDate, onSelectDate, onSelected
             marginBottom: '10px',
             padding: '7px 11px',
             borderRadius: 'var(--radius-sm)',
-            background: calendarData.festivalDataStatus === 'incomplete' ? 'var(--amber-bg)' : 'var(--surface-muted)',
+            background: (calendarData.festivalDataStatus === 'incomplete' || calendarData.festivalDataStatus === 'UNAVAILABLE' || calendarData.festivalDataStatus === 'REVIEW REQUIRED')
+              ? 'var(--amber-bg)'
+              : 'var(--surface-muted)',
             border: '1px solid var(--border)',
             fontSize: '0.78rem',
             color: 'var(--ink-soft)',
@@ -126,16 +138,14 @@ export default function BookingCalendar({ selectedDate, onSelectDate, onSelected
           }}
         >
           <span>{calendarData.dataCompletenessNote}</span>
-          <StatusBadge
-            tone={calendarData.festivalDataStatus === 'incomplete' ? 'yellow' : 'green'}
-            label={
-              calendarData.festivalDataStatus === 'incomplete'
-                ? 'Incomplete Data'
-                : calendarData.weatherStatus === 'LIVE'
-                  ? 'Weather Live (5d IST)'
-                  : 'Verified Calendar'
-            }
-          />
+          {(() => {
+            const st = calendarData.festivalDataStatus;
+            const cfg = FESTIVAL_STATUS_BADGE[st] || { tone: 'green', label: 'Offline Verified' };
+            const label = st === 'OFFLINE VERIFIED' && calendarData.weatherStatus === 'LIVE'
+              ? 'Offline Verified · Weather Live'
+              : cfg.label;
+            return <StatusBadge tone={cfg.tone} label={label} />;
+          })()}
         </div>
       )}
 
@@ -168,9 +178,13 @@ export default function BookingCalendar({ selectedDate, onSelectDate, onSelected
                 .filter(Boolean)
                 .join(' ');
 
+              const displayFestName = Array.isArray(dayItem.festivalNames) && dayItem.festivalNames.length > 1
+                ? dayItem.festivalNames.join(' / ')
+                : dayItem.festivalName;
+
               const tooltipText = [
                 `${dayItem.dateStr}: ~${formatIndianNumber(dayItem.expectedCrowd)} devotees`,
-                dayItem.isFestival && dayItem.festivalName ? `Festival: ${dayItem.festivalName}` : null,
+                dayItem.isFestival && displayFestName ? `Festival: ${displayFestName}` : null,
                 dayItem.reason ? `Reason: ${dayItem.reason}` : null
               ]
                 .filter(Boolean)
@@ -212,8 +226,13 @@ export default function BookingCalendar({ selectedDate, onSelectDate, onSelected
             >
               <div>
                 <strong style={{ color: 'var(--navy-900)' }}>{selectedDayInfo.dateStr}</strong>
-                {selectedDayInfo.festivalName ? ` · ${selectedDayInfo.festivalName}` : ''}
+                {selectedDayInfo.festivalName
+                  ? ` · ${Array.isArray(selectedDayInfo.festivalNames) && selectedDayInfo.festivalNames.length > 1
+                    ? selectedDayInfo.festivalNames.join(' / ')
+                    : selectedDayInfo.festivalName}`
+                  : ''}
                 {selectedDayInfo.hasExtendedHours ? ' (Extended 7 AM – 2 AM)' : ''}
+                {selectedDayInfo.needsReview ? ' [Review Required]' : ''}
                 {` — ~${formatIndianNumber(selectedDayInfo.expectedCrowd)} estimated devotees`}
                 {selectedDayInfo.reason ? ` (${selectedDayInfo.reason})` : ''}
               </div>

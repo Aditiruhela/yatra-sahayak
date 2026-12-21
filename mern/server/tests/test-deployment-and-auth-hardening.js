@@ -170,26 +170,45 @@ async function run() {
     const chatData = await chat.json();
     assert(chatData.reply && chatData.reply.length > 15 && chatData.grounded === true);
 
+    const prevExtSync = process.env.FESTIVAL_EXTERNAL_SYNC;
+    delete process.env.FESTIVAL_EXTERNAL_SYNC;
+
+    // Obsolete leftover key with FESTIVAL_EXTERNAL_SYNC unset/false must make zero external calls
+    process.env.FESTIVAL_API_KEY = 'obsolete_stale_festival_key';
+    festivalsIntegration.resetIntegrationState();
+    const festOptOutResult = await festivalsIntegration.syncFestivals({ year: 2028, force: true });
+    assert.strictEqual(festOptOutResult.success, true);
+    assert.strictEqual(festOptOutResult.externalApiStatus, 'DISABLED');
+    assert(Array.isArray(festOptOutResult.dates) && festOptOutResult.dates.length > 0, 'Offline 2028 Mathura calendar loads even with stale obsolete key');
+
+    delete process.env.FESTIVAL_API_KEY;
     const festMissingResult = await festivalsIntegration.syncFestivals({ year: 2028, force: true });
-    assert.strictEqual(festMissingResult.status, 'MISSING_KEY');
-    assert.deepStrictEqual(festMissingResult.dates, []);
+    assert.strictEqual(festMissingResult.success, true);
+    assert(['OFFLINE VERIFIED', 'PARTIAL COVERAGE', 'REVIEW REQUIRED', 'CALCULATED'].includes(festMissingResult.status));
+    assert.strictEqual(festMissingResult.externalApiStatus, 'DISABLED');
+    assert(Array.isArray(festMissingResult.dates) && festMissingResult.dates.length > 0, 'Offline 2028 Mathura calendar must load without FESTIVAL_API_KEY');
 
     const origFetch = global.fetch;
     try {
       global.fetch = async (url, opts) => {
         if (String(url).includes('shubh.live')) {
-          return { ok: false, status: 401, json: async () => ({ error: 'Invalid API key' }) };
+          return { ok: false, status: 401, text: async () => JSON.stringify({ error: 'Invalid API key' }), json: async () => ({ error: 'Invalid API key' }) };
         }
         return origFetch(url, opts);
       };
+      process.env.FESTIVAL_EXTERNAL_SYNC = 'true';
       process.env.FESTIVAL_API_KEY = 'invalid_test_festival_key';
       const panchangInvalid = await panchangService.syncFestivals({ year: 2028 });
       assert.strictEqual(panchangInvalid.success, false);
+      assert.strictEqual(panchangInvalid.externalApiStatus, 'INVALID_KEY');
       const festInvalidResult = await festivalsIntegration.syncFestivals({ year: 2028, force: true });
-      assert.strictEqual(festInvalidResult.status, 'FALLBACK');
-      assert.deepStrictEqual(festInvalidResult.dates, []);
+      assert.strictEqual(festInvalidResult.externalApiStatus, 'INVALID_KEY');
+      assert.notStrictEqual(festInvalidResult.status, 'LIVE API');
+      assert(festInvalidResult.dates.length > 0, 'Invalid key must retain offline Mathura dates cleanly');
     } finally {
       global.fetch = origFetch;
+      if (prevExtSync !== undefined) process.env.FESTIVAL_EXTERNAL_SYNC = prevExtSync;
+      else delete process.env.FESTIVAL_EXTERNAL_SYNC;
     }
 
     const adminToken = (await newPwLogin.json()).token;

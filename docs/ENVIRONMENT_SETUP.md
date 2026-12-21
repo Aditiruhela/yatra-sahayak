@@ -37,7 +37,7 @@ The server starts and serves bookings, check-in, crowd estimates, and rule-based
 | `GROQ_API_KEY` | `assistant.js`, `safety.js` | Groq Cloud key for secondary LLM fallback and optional safety classifier (`console.groq.com`). |
 | `GROQ_MODEL` / `GROQ_SAFETY_MODEL` | `env.js`, `assistant.js`, `safety.js` | Defaults: `openai/gpt-oss-20b` and `openai/gpt-oss-safeguard-20b`. |
 | `OPENWEATHER_API_KEY` | `weather.js`, `crowdEngine.js` | OpenWeatherMap 5-day forecast key (`openweathermap.org`). Neutral `1.0` multiplier used when omitted or throttled. |
-| `FESTIVAL_API_KEY` | `festivals.js`, `panchangService.js` | ShubhAI Panchang key (`shubh.live`). Seeded MongoDB festival dates preserved if invalid/missing. |
+| `FESTIVAL_API_KEY` / `FESTIVAL_EXTERNAL_SYNC` | `festivals.js`, `panchangService.js`, `env.js` | Optional legacy ShubhAI sync (`FESTIVAL_EXTERNAL_SYNC` defaults to `false`). Built-in offline Mathura Panchang handles 2026–2035 calendars without any external API key; safe to omit `FESTIVAL_API_KEY` on Render. |
 | `FIREBASE_API_KEY`, `FIREBASE_PROJECT_ID`, `FIREBASE_AUTH_DOMAIN`, `FIREBASE_STORAGE_BUCKET`, `FIREBASE_MESSAGING_SENDER_ID`, `FIREBASE_APP_ID` | `api.js`, `firebaseAuthService.js`, `emailService.js` | Optional Firebase Auth ID token verification and dynamic Web config endpoint (`/api/auth/firebase-config`). |
 | `GOOGLE_CLIENT_ID` | `googleAuthService.js` | Optional OAuth audience check for Google Sign-In ID tokens. |
 | `OTP_HMAC_SECRET` | `otpSecurityService.js` | Application HMAC-SHA256 secret for keying hashed single-use OTPs. Auto-generated in `render.yaml`. |

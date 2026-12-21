@@ -1,34 +1,32 @@
 /**
- * festivals.js — Unified Panchang Festival Calendar Integration & Year-Aware Store.
+ * festivals.js — Zero-Mandatory-Cost Mathura / Braj Festival Calendar Manager.
  *
- * Design:
- * - Stores verified Mathura / Braj festival dates per year in MongoDB `Festival` collection
- *   without cross-year overwrites.
- * - Distinguishes major Shri Krishna Janmabhoomi / Mathura temple crowd events (`major`)
- *   from moderate observances (`moderate`) and general Panchang calendar dates (`observance`).
- * - Keeps extended opening hours (`extendedHours`, 7 AM - 2 AM next day) and special slot
- *   capacities (`slotCapacity`) independently configurable from festival calendar membership.
- * - Preserves Admin-created, Admin-edited, and Admin-removed dates across future external API syncs.
- * - Classifies API failures separately:
- *   MISSING_KEY | INVALID_KEY | EXPIRED_KEY | RATE_LIMITED | INVALID_RESPONSE | NETWORK_ERROR
- * - Never fabricates religious festival dates for unverified future years.
+ * Precedence Order (highest to lowest):
+ *  1. Admin-approved overrides, edits, approvals & exclusions (`source: 'admin'`, `excludedDates`)
+ *  2. Independently verified regional baselines (`2026`, `2027` `verified_baseline`;
+ *     independently cross-checked `2028` dates `verified_regional`)
+ *  3. Validated offline astronomical calculations (`mathuraPanchangEngine`:
+ *     @ishubhamx/panchangam-js MIT + astronomy-engine MIT for Mathura 27.4924°N, 77.6737°E IST)
+ *  4. Optional external ShubhAI Panchang API synchronization (strictly opt-in via valid key)
+ *  5. Explicit missing-data / UNAVAILABLE state for unsupported horizons (never fabricated)
+ *
+ * Truthful Status Vocabulary:
+ *   OFFLINE VERIFIED | CALCULATED | LIVE API | PARTIAL COVERAGE | REVIEW REQUIRED | UNAVAILABLE
  */
 
 const { env } = require('../config/env');
 const Festival = require('../models/Festival');
 const Config = require('../models/Config');
+const mathuraPanchangEngine = require('../services/mathuraPanchangEngine');
 
-const LAT = 27.4924;
-const LON = 77.6737;
+const LAT = mathuraPanchangEngine.MATHURA_LAT;
+const LON = mathuraPanchangEngine.MATHURA_LON;
 const ADMIN_COOLDOWN_MS = 60 * 60 * 1000;
 const AUTH_ERROR_COOLDOWN_MS = 6 * 60 * 60 * 1000;
 
-// Verified 2026 dates (ShubhAI Panchang + Mathura Drik Panchang IST)
-// `crowdImpact`: 'major' (5.0x + +/-3d decay) | 'moderate' (1.85x) | 'observance' (1.18x)
-// `extendedHours`: true only for Shri Krishna Janmabhoomi extended late-night darshan (7 AM - 2 AM)
-// `slotCapacity`: nullable custom capacity (defaults to 784 if extendedHours else 370)
+// Preserved Verified 2026 Dates (ShubhAI Panchang + Mathura Drik Panchang IST)
 const VERIFIED_2026_FESTIVALS = [
-  { date: '2026-01-14', name: 'Makar Sankranti / Shattila Ekadashi', crowdImpact: 'major', extendedHours: false, slotCapacity: 550 },
+  { date: '2026-01-14', name: 'Makar Sankranti / Shattila Ekadashi', festivalNames: ['Makar Sankranti', 'Shattila Ekadashi'], crowdImpact: 'major', extendedHours: false, slotCapacity: 550 },
   { date: '2026-01-23', name: 'Vasant Panchami', crowdImpact: 'moderate', extendedHours: false, slotCapacity: null },
   { date: '2026-01-25', name: 'Ratha Saptami', crowdImpact: 'observance', extendedHours: false, slotCapacity: null },
   { date: '2026-01-26', name: 'Bhishma Ashtami', crowdImpact: 'observance', extendedHours: false, slotCapacity: null },
@@ -39,7 +37,7 @@ const VERIFIED_2026_FESTIVALS = [
   { date: '2026-03-19', name: 'Chaitra Navratri / Ugadi', crowdImpact: 'moderate', extendedHours: false, slotCapacity: null },
   { date: '2026-03-26', name: 'Ram Navami', crowdImpact: 'major', extendedHours: true, slotCapacity: 784 },
   { date: '2026-03-31', name: 'Mahavir Jayanti', crowdImpact: 'observance', extendedHours: false, slotCapacity: null },
-  { date: '2026-04-02', name: 'Hanuman Jayanti / Chaitra Purnima', crowdImpact: 'moderate', extendedHours: false, slotCapacity: null },
+  { date: '2026-04-02', name: 'Hanuman Jayanti / Chaitra Purnima', festivalNames: ['Hanuman Jayanti', 'Chaitra Purnima'], crowdImpact: 'moderate', extendedHours: false, slotCapacity: null },
   { date: '2026-04-19', name: 'Akshaya Tritiya', crowdImpact: 'major', extendedHours: false, slotCapacity: 550 },
   { date: '2026-04-25', name: 'Ganga Saptami', crowdImpact: 'observance', extendedHours: false, slotCapacity: null },
   { date: '2026-04-30', name: 'Narasimha Jayanti', crowdImpact: 'observance', extendedHours: false, slotCapacity: null },
@@ -70,11 +68,11 @@ const VERIFIED_2026_FESTIVALS = [
   { date: '2026-11-24', name: 'Dev Deepawali / Kartik Purnima', crowdImpact: 'major', extendedHours: true, slotCapacity: 784 },
   { date: '2026-12-04', name: 'Utpanna Ekadashi', crowdImpact: 'observance', extendedHours: false, slotCapacity: null },
   { date: '2026-12-14', name: 'Vivah Panchami', crowdImpact: 'moderate', extendedHours: false, slotCapacity: null },
-  { date: '2026-12-20', name: 'Mokshada Ekadashi & Gita Jayanti', crowdImpact: 'major', extendedHours: false, slotCapacity: 550 },
+  { date: '2026-12-20', name: 'Mokshada Ekadashi & Gita Jayanti', festivalNames: ['Mokshada Ekadashi', 'Gita Jayanti'], crowdImpact: 'major', extendedHours: false, slotCapacity: 550 },
   { date: '2026-12-23', name: 'Margashirsha Purnima', crowdImpact: 'moderate', extendedHours: false, slotCapacity: null }
 ];
 
-// Verified 2027 dates (Drik Panchang Vaishnava / Braj calculations for Mathura IST)
+// Preserved Verified 2027 Dates (Drik Panchang Vaishnava / Braj calculations for Mathura IST)
 const VERIFIED_2027_FESTIVALS = [
   { date: '2027-01-03', name: 'Saphala Ekadashi', crowdImpact: 'observance', extendedHours: false, slotCapacity: null },
   { date: '2027-01-15', name: 'Makar Sankranti', crowdImpact: 'major', extendedHours: false, slotCapacity: 550 },
@@ -136,15 +134,47 @@ const VERIFIED_2027_FESTIVALS = [
   { date: '2027-12-23', name: 'Saphala Ekadashi', crowdImpact: 'observance', extendedHours: false, slotCapacity: null }
 ];
 
+// Independently cross-checked 2028 major regional Mathura / Drik Panchang dates (23 core observances)
+// Remaining 2028 dates are dynamically computed by mathuraPanchangEngine; uncertain boundaries remain flagged.
+const VERIFIED_2028_REGIONAL = [
+  { date: '2028-01-15', name: 'Makar Sankranti', crowdImpact: 'major', extendedHours: false, slotCapacity: 550, source: 'verified_regional' },
+  { date: '2028-01-31', name: 'Vasant Panchami', crowdImpact: 'moderate', extendedHours: false, slotCapacity: null, source: 'verified_regional' },
+  { date: '2028-02-23', name: 'Maha Shivaratri', crowdImpact: 'major', extendedHours: true, slotCapacity: 784, source: 'verified_regional' },
+  { date: '2028-03-10', name: 'Holika Dahan', crowdImpact: 'major', extendedHours: false, slotCapacity: 550, source: 'verified_regional' },
+  { date: '2028-03-11', name: 'Holi / Dhulandi (Braj)', crowdImpact: 'major', extendedHours: true, slotCapacity: 784, source: 'verified_regional' },
+  { date: '2028-03-27', name: 'Chaitra Navratri Ghatasthapana', crowdImpact: 'moderate', extendedHours: false, slotCapacity: null, source: 'verified_regional' },
+  { date: '2028-04-03', name: 'Chaitra Durga Ashtami / Ram Navami', festivalNames: ['Chaitra Durga Ashtami', 'Ram Navami'], crowdImpact: 'major', extendedHours: true, slotCapacity: 784, source: 'verified_regional' },
+  { date: '2028-04-27', name: 'Akshaya Tritiya', crowdImpact: 'major', extendedHours: false, slotCapacity: 550, source: 'verified_regional' },
+  { date: '2028-07-06', name: 'Guru Purnima', crowdImpact: 'major', extendedHours: false, slotCapacity: 550, source: 'verified_regional' },
+  { date: '2028-07-24', name: 'Hariyali Teej (Braj)', crowdImpact: 'major', extendedHours: false, slotCapacity: 550, source: 'verified_regional' },
+  { date: '2028-08-05', name: 'Raksha Bandhan', crowdImpact: 'major', extendedHours: false, slotCapacity: 550, source: 'verified_regional' },
+  { date: '2028-08-13', name: 'Shri Krishna Janmashtami (Mathura / Vaishnava)', crowdImpact: 'major', extendedHours: true, slotCapacity: 784, source: 'verified_regional' },
+  { date: '2028-08-23', name: 'Ganesh Chaturthi', crowdImpact: 'observance', extendedHours: false, slotCapacity: null, source: 'verified_regional' },
+  { date: '2028-08-27', name: 'Radhashtami (Braj)', crowdImpact: 'major', extendedHours: true, slotCapacity: 784, source: 'verified_regional' },
+  { date: '2028-09-19', name: 'Sharad Navratri Ghatasthapana', crowdImpact: 'moderate', extendedHours: false, slotCapacity: null, source: 'verified_regional' },
+  { date: '2028-09-27', name: 'Dussehra / Vijayadashami', crowdImpact: 'major', extendedHours: false, slotCapacity: 550, source: 'verified_regional' },
+  { date: '2028-10-15', name: 'Dhanteras', crowdImpact: 'moderate', extendedHours: false, slotCapacity: null, source: 'verified_regional' },
+  { date: '2028-10-17', name: 'Diwali / Deepawali', crowdImpact: 'major', extendedHours: true, slotCapacity: 784, source: 'verified_regional' },
+  { date: '2028-10-18', name: 'Govardhan Puja / Annakut (Braj)', crowdImpact: 'major', extendedHours: true, slotCapacity: 784, source: 'verified_regional' },
+  { date: '2028-10-19', name: 'Bhai Dooj / Yam Dwitiya (Mathura)', crowdImpact: 'moderate', extendedHours: false, slotCapacity: null, source: 'verified_regional' },
+  { date: '2028-10-28', name: 'Devutthana / Prabodhini Ekadashi (Mathura)', crowdImpact: 'major', extendedHours: true, slotCapacity: 784, source: 'verified_regional' },
+  { date: '2028-11-02', name: 'Dev Deepawali / Kartik Purnima', festivalNames: ['Dev Deepawali', 'Kartik Purnima'], crowdImpact: 'major', extendedHours: true, slotCapacity: 784, source: 'verified_regional' },
+  { date: '2028-11-27', name: 'Mokshada Ekadashi & Gita Jayanti', festivalNames: ['Mokshada Ekadashi', 'Gita Jayanti'], crowdImpact: 'major', extendedHours: false, slotCapacity: 550, source: 'verified_regional' }
+];
+
 const VERIFIED_FESTIVAL_BASELINES = {
   2026: VERIFIED_2026_FESTIVALS,
   2027: VERIFIED_2027_FESTIVALS
 };
 
+const VERIFIED_REGIONAL_MAP = {
+  2028: VERIFIED_2028_REGIONAL
+};
+
 const BASELINE_FESTIVALS = VERIFIED_2026_FESTIVALS.map(f => f.date);
 
-// Runtime health state
-let currentStatus = 'MISSING_KEY';
+// Runtime health telemetry
+let externalApiStatus = 'DISABLED';
 let lastSuccessAt = null;
 let lastAttemptAt = null;
 let lastErrorType = 'NONE';
@@ -153,6 +183,7 @@ let nextRefreshAt = null;
 let lastCheckedKeyFingerprint = '';
 const syncCooldownByYear = new Map();
 const inflightSyncByYear = new Map();
+const inflightPrepareByYear = new Map();
 const cacheListeners = new Set();
 
 function registerCacheInvalidator(fn) {
@@ -181,16 +212,28 @@ function getEffectiveFestivalKey(overrideKey) {
   return isMissingOrPlaceholderKey(candidate) ? '' : String(candidate).trim();
 }
 
+function isExternalSyncEnabled(overrideOptIn) {
+  const optedIn = overrideOptIn !== undefined
+    ? Boolean(overrideOptIn)
+    : (String(process.env.FESTIVAL_EXTERNAL_SYNC || '').trim().toLowerCase() === 'true');
+  if (!optedIn) {
+    return false;
+  }
+  return Boolean(getEffectiveFestivalKey());
+}
+
 function resetIntegrationState() {
-  currentStatus = getEffectiveFestivalKey() ? 'FALLBACK' : 'MISSING_KEY';
+  const extEnabled = isExternalSyncEnabled();
+  externalApiStatus = extEnabled ? 'CONFIGURED' : 'DISABLED';
   lastSuccessAt = null;
   lastAttemptAt = null;
-  lastErrorType = getEffectiveFestivalKey() ? 'NONE' : 'MISSING_KEY';
-  lastErrorMessage = getEffectiveFestivalKey() ? null : 'FESTIVAL_API_KEY is not configured.';
+  lastErrorType = 'NONE';
+  lastErrorMessage = extEnabled ? null : 'External ShubhAI sync disabled (offline Panchang engine active).';
   nextRefreshAt = null;
   lastCheckedKeyFingerprint = '';
   syncCooldownByYear.clear();
   inflightSyncByYear.clear();
+  inflightPrepareByYear.clear();
 }
 
 resetIntegrationState();
@@ -207,7 +250,7 @@ function isValidRealDateForYear(dateStr, expectedYear) {
 function getKnownBaselineEntry(dateStr) {
   if (!dateStr || typeof dateStr !== 'string') return null;
   const year = Number(dateStr.slice(0, 4));
-  const list = VERIFIED_FESTIVAL_BASELINES[year];
+  const list = VERIFIED_FESTIVAL_BASELINES[year] || VERIFIED_REGIONAL_MAP[year];
   if (!list) return null;
   return list.find(item => item.date === dateStr) || null;
 }
@@ -216,10 +259,6 @@ function getKnownFestivalName(dateStr) {
   return getKnownBaselineEntry(dateStr)?.name || null;
 }
 
-/**
- * Determine festival crowd tier, extended-hours flag, and special capacity without
- * automatically treating every Hindu calendar observance as a major midnight event.
- */
 function inferFestivalMetadata(name, dateStr) {
   const baseline = getKnownBaselineEntry(dateStr);
   if (baseline) {
@@ -257,20 +296,48 @@ function normalizeEntryObject(rawItem, defaultSource = 'verified_baseline') {
   const validImpact = ['major', 'moderate', 'observance'].includes(rawItem?.crowdImpact)
     ? rawItem.crowdImpact
     : inferred.crowdImpact;
-  const extendedHours = typeof rawItem === 'object' && typeof rawItem?.extendedHours === 'boolean'
-    ? rawItem.extendedHours
-    : inferred.extendedHours;
-  const rawCap = typeof rawItem === 'object' && rawItem?.slotCapacity != null ? Number(rawItem.slotCapacity) : inferred.slotCapacity;
-  const slotCapacity = Number.isFinite(rawCap) && rawCap > 0 ? Math.round(rawCap) : null;
   const source = typeof rawItem === 'object' && rawItem?.source ? rawItem.source : defaultSource;
+  const isApprovedScheduleSource = ['admin', 'verified_baseline', 'verified_regional'].includes(source);
+  const needsReview = Boolean(rawItem?.needsReview && source !== 'admin');
+
+  const rawSuggestedExt = typeof rawItem === 'object' && typeof rawItem?.suggestedExtendedHours === 'boolean'
+    ? rawItem.suggestedExtendedHours
+    : (typeof rawItem === 'object' && typeof rawItem?.extendedHours === 'boolean' ? rawItem.extendedHours : Boolean(inferred.extendedHours));
+  const rawSuggestedCapNum = typeof rawItem === 'object' && rawItem?.suggestedSlotCapacity != null
+    ? Number(rawItem.suggestedSlotCapacity)
+    : (typeof rawItem === 'object' && rawItem?.slotCapacity != null ? Number(rawItem.slotCapacity) : inferred.slotCapacity);
+  const suggestedSlotCapacity = Number.isFinite(rawSuggestedCapNum) && rawSuggestedCapNum > 0 ? Math.round(rawSuggestedCapNum) : null;
+
+  // Unverified / review-pending dates CANNOT silently change operational hours or booking capacities
+  let extendedHours = false;
+  let slotCapacity = null;
+  if (isApprovedScheduleSource && !needsReview) {
+    extendedHours = typeof rawItem === 'object' && typeof rawItem?.extendedHours === 'boolean'
+      ? rawItem.extendedHours
+      : Boolean(inferred.extendedHours);
+    const rawCap = typeof rawItem === 'object' && rawItem?.slotCapacity != null ? Number(rawItem.slotCapacity) : inferred.slotCapacity;
+    slotCapacity = Number.isFinite(rawCap) && rawCap > 0 ? Math.round(rawCap) : null;
+  }
+
+  const rawNames = typeof rawItem === 'object' && Array.isArray(rawItem?.festivalNames) && rawItem.festivalNames.length > 0
+    ? Array.from(new Set(rawItem.festivalNames.map(s => String(s).trim()).filter(Boolean)))
+    : [inferred.name];
 
   return {
     date: dateStr,
     name: inferred.name,
+    festivalNames: rawNames,
     crowdImpact: validImpact,
     extendedHours,
     slotCapacity,
-    source
+    suggestedExtendedHours: rawSuggestedExt,
+    suggestedSlotCapacity,
+    source,
+    needsReview,
+    reviewReason: source !== 'admin' ? (rawItem?.reviewReason || null) : null,
+    approvedBy: rawItem?.approvedBy || null,
+    approvedAt: rawItem?.approvedAt || null,
+    calculationNote: rawItem?.calculationNote || null
   };
 }
 
@@ -284,42 +351,75 @@ function normalizeFestivalItems(rawItems, targetYear, defaultSource = 'api') {
 
     const normalized = normalizeEntryObject(item, defaultSource);
     const existing = byDate.get(dateStr);
-    if (!existing) {
-      byDate.set(dateStr, normalized);
-    } else if (normalized.name && (!existing.name || existing.name === 'Mandir Parv / Festival')) {
-      byDate.set(dateStr, normalized);
-    }
+    byDate.set(dateStr, mathuraPanchangEngine.mergeSameDateItems(existing, normalized));
   }
 
   return Array.from(byDate.values()).sort((a, b) => a.date.localeCompare(b.date));
 }
 
-function mergeExternalEntriesWithAdminOverrides(apiEntries, existingDoc, targetYear) {
+/**
+ * 5-Tier Precedence Resolver:
+ *   1. Admin overrides (`source: 'admin'`) + `excludedDates`
+ *   2. Independently verified regional baselines (2026, 2027 `verified_baseline`; 2028 `verified_regional`)
+ *   3. Validated offline astronomical calculation (`mathuraPanchangEngine`)
+ *   4. Optional external API (`apiEntries` or preserved `existingDoc` non-admin API records)
+ *   5. Explicit empty/unavailable for out-of-range unsupported years
+ */
+async function resolveYearWithPrecedenceAsync({ targetYear, existingDoc = null, apiEntries = [] } = {}) {
   const excludedSet = new Set(Array.isArray(existingDoc?.excludedDates) ? existingDoc.excludedDates : []);
-  const adminMap = new Map();
+  const hasFullBaselineYear = Boolean(VERIFIED_FESTIVAL_BASELINES[targetYear]);
+  const calc = hasFullBaselineYear
+    ? { supported: true, festivals: [] }
+    : await mathuraPanchangEngine.calculateFestivalsForYearAsync(targetYear);
+  return buildPrecedenceResolution({ targetYear, existingDoc, apiEntries, excludedSet, calc, hasFullBaselineYear });
+}
 
+function resolveYearWithPrecedence({ targetYear, existingDoc = null, apiEntries = [] } = {}) {
+  const excludedSet = new Set(Array.isArray(existingDoc?.excludedDates) ? existingDoc.excludedDates : []);
+  const hasFullBaselineYear = Boolean(VERIFIED_FESTIVAL_BASELINES[targetYear]);
+  const calc = hasFullBaselineYear
+    ? { supported: true, festivals: [] }
+    : mathuraPanchangEngine.calculateFestivalsForYear(targetYear);
+  return buildPrecedenceResolution({ targetYear, existingDoc, apiEntries, excludedSet, calc, hasFullBaselineYear });
+}
+
+function buildPrecedenceResolution({ targetYear, existingDoc, apiEntries, excludedSet, calc, hasFullBaselineYear }) {
+  const byDate = new Map();
+
+  // Tier 4 (lowest): optional external API entries or preserved existing API entries
+  const existingApiList = (existingDoc?.festivals || []).filter(f => f && f.source === 'api');
+  for (const item of [...existingApiList, ...apiEntries]) {
+    const norm = normalizeEntryObject(item, 'api');
+    if (!isValidRealDateForYear(norm.date, targetYear) || excludedSet.has(norm.date)) continue;
+    byDate.set(norm.date, mathuraPanchangEngine.mergeSameDateItems(byDate.get(norm.date), norm));
+  }
+
+  // Tier 3: validated offline astronomical calculation (Mathura IST)
+  if (calc.supported && Array.isArray(calc.festivals)) {
+    for (const calcItem of calc.festivals) {
+      if (excludedSet.has(calcItem.date)) continue;
+      byDate.set(calcItem.date, normalizeEntryObject(calcItem, 'calculated'));
+    }
+  }
+
+  // Tier 2: independently verified regional records
+  const verifiedList = VERIFIED_FESTIVAL_BASELINES[targetYear] || VERIFIED_REGIONAL_MAP[targetYear] || [];
+  const tier2Source = VERIFIED_FESTIVAL_BASELINES[targetYear] ? 'verified_baseline' : 'verified_regional';
+  for (const vItem of verifiedList) {
+    if (excludedSet.has(vItem.date)) continue;
+    byDate.set(vItem.date, normalizeEntryObject({ ...vItem, needsReview: false, reviewReason: null }, tier2Source));
+  }
+
+  // Tier 1 (highest): Admin-approved overrides/edits & explicit approvals
   if (existingDoc && Array.isArray(existingDoc.festivals)) {
     for (const raw of existingDoc.festivals) {
       if (raw && raw.source === 'admin' && isValidRealDateForYear(raw.date, targetYear)) {
-        adminMap.set(raw.date, normalizeEntryObject(raw, 'admin'));
+        byDate.set(raw.date, normalizeEntryObject({ ...raw, needsReview: false, reviewReason: null }, 'admin'));
       }
     }
   }
 
-  const merged = new Map();
-  for (const entry of apiEntries) {
-    if (excludedSet.has(entry.date)) continue;
-    if (!adminMap.has(entry.date)) {
-      merged.set(entry.date, entry);
-    }
-  }
-
-  // Admin entries always survive external syncs (even if absent from external API)
-  for (const [dateStr, adminEntry] of adminMap.entries()) {
-    merged.set(dateStr, adminEntry);
-  }
-
-  const festivals = Array.from(merged.values()).sort((a, b) => a.date.localeCompare(b.date));
+  const festivals = Array.from(byDate.values()).sort((a, b) => a.date.localeCompare(b.date));
   const dates = festivals.map(f => f.date);
   const extendedDates = festivals.filter(f => f.extendedHours).map(f => f.date);
 
@@ -327,7 +427,8 @@ function mergeExternalEntriesWithAdminOverrides(apiEntries, existingDoc, targetY
     festivals,
     dates,
     extendedDates,
-    excludedDates: Array.from(excludedSet).sort()
+    excludedDates: Array.from(excludedSet).sort(),
+    offlineSupported: hasFullBaselineYear || calc.supported
   };
 }
 
@@ -336,32 +437,68 @@ function classifyHttpFailure(httpStatus, bodyText = '') {
   if (httpStatus === 429) {
     return {
       errorType: 'RATE_LIMITED',
-      errorMessage: 'Festival API rate limit exceeded (HTTP 429).'
+      errorMessage: 'Optional Festival API rate limit exceeded (HTTP 429); offline Mathura Panchang active.'
     };
   }
   if (httpStatus === 401 || httpStatus === 403) {
     if (lower.includes('expired') || lower.includes('renew') || lower.includes('subscription') || httpStatus === 403) {
       return {
         errorType: 'EXPIRED_KEY',
-        errorMessage: `Festival API key expired or forbidden (HTTP ${httpStatus}).`
+        errorMessage: `Optional Festival API key expired or forbidden (HTTP ${httpStatus}); offline Mathura Panchang active.`
       };
     }
     return {
       errorType: 'INVALID_KEY',
-      errorMessage: `Festival API rejected key (HTTP ${httpStatus}: invalid or inactive API key).`
+      errorMessage: `Optional Festival API rejected key (HTTP ${httpStatus}); offline Mathura Panchang active.`
     };
   }
   return {
     errorType: 'NETWORK_ERROR',
-    errorMessage: `Festival API returned HTTP ${httpStatus}.`
+    errorMessage: `Optional Festival API returned HTTP ${httpStatus}; offline Mathura Panchang active.`
   };
 }
 
-function status() {
-  if (!getEffectiveFestivalKey()) {
-    return 'MISSING_KEY';
+function computeStatusFromEntries(entries = [], { liveApiSynced = false } = {}) {
+  if (!Array.isArray(entries) || entries.length === 0) {
+    return 'UNAVAILABLE';
   }
-  return currentStatus;
+  const reviewCount = entries.filter(e => e.needsReview && e.source !== 'admin').length;
+  if (reviewCount > 0) {
+    return 'REVIEW REQUIRED';
+  }
+  if (liveApiSynced) {
+    return 'LIVE API';
+  }
+  const verifiedCount = entries.filter(e => ['admin', 'verified_baseline', 'verified_regional'].includes(e.source)).length;
+  const calcCount = entries.filter(e => e.source === 'calculated').length;
+  if (verifiedCount === entries.length) {
+    return 'OFFLINE VERIFIED';
+  }
+  if (verifiedCount > 0 && calcCount > 0) {
+    return 'PARTIAL COVERAGE';
+  }
+  if (calcCount > 0) {
+    return 'CALCULATED';
+  }
+  return 'OFFLINE VERIFIED';
+}
+
+function summarizeYearDocSource(entries = [], hasApiSync = false) {
+  if (!entries.length) return 'unavailable';
+  const hasCalc = entries.some(e => e.source === 'calculated');
+  const hasVerified = entries.some(e => ['verified_baseline', 'verified_regional'].includes(e.source));
+  const hasAdmin = entries.some(e => e.source === 'admin');
+  if (hasApiSync && externalApiStatus === 'LIVE') return 'ShubhAI Panchang + Offline Mathura Engine';
+  if (hasVerified && hasCalc) return 'Verified Regional Records + Offline Mathura Panchang';
+  if (hasVerified) return 'Verified Mathura / Drik Panchang Baseline';
+  if (hasCalc) return 'Offline Mathura Astronomical Panchang (@ishubhamx/panchangam-js)';
+  if (hasAdmin) return 'Admin Manual Calendar';
+  return 'mongodb';
+}
+
+function status() {
+  if (externalApiStatus === 'LIVE') return 'LIVE API';
+  return 'OFFLINE VERIFIED';
 }
 
 function getLastSuccessAt() {
@@ -369,10 +506,11 @@ function getLastSuccessAt() {
 }
 
 function getErrorInfo() {
-  if (!getEffectiveFestivalKey()) {
+  const explicitEnable = String(process.env.FESTIVAL_EXTERNAL_SYNC || '').trim().toLowerCase() === 'true';
+  if (!isExternalSyncEnabled() && !(explicitEnable && lastErrorType === 'MISSING_KEY')) {
     return {
-      errorType: 'MISSING_KEY',
-      errorMessage: 'FESTIVAL_API_KEY is not configured.'
+      errorType: 'NONE',
+      errorMessage: null
     };
   }
   return {
@@ -382,70 +520,72 @@ function getErrorInfo() {
 }
 
 /**
- * Seed verified baseline into `Festival` ONLY when the requested year has no stored
- * dates in MongoDB (and never overwrite existing live/manual/admin records).
+ * Populate a year's Festival document deterministically offline using Tier 1-3 precedence
+ * when the year has not yet been prepared in MongoDB (never overwrites existing records).
  */
-async function ensureYearBaselineIfEmpty(year) {
+async function ensureYearPreparedIfEmpty(year) {
   const targetYear = Number(year);
-  const existing = await Festival.findOne({ year: targetYear });
-  if (existing && Array.isArray(existing.dates) && existing.dates.length > 0) {
-    return existing;
+  if (inflightPrepareByYear.has(targetYear)) {
+    return inflightPrepareByYear.get(targetYear);
   }
 
-  // Respect explicitly excluded dates if admin cleared the year deliberately
-  const excludedSet = new Set(Array.isArray(existing?.excludedDates) ? existing.excludedDates : []);
+  const runPrepare = (async () => {
+    const existing = await Festival.findOne({ year: targetYear });
+    if (existing && Array.isArray(existing.dates) && existing.dates.length > 0) {
+      return existing;
+    }
 
-  // Legacy migration read fallback: check if `Config` has dates for this specific year
-  const legacyConfig = await Config.findOne({ key: 'festivals' }).lean();
-  const legacyYearDates = (legacyConfig?.value?.dates || [])
-    .filter(d => isValidRealDateForYear(d, targetYear) && !excludedSet.has(d));
+    const excludedSet = new Set(Array.isArray(existing?.excludedDates) ? existing.excludedDates : []);
 
-  if (legacyYearDates.length > 0) {
-    const entries = normalizeFestivalItems(legacyYearDates, targetYear, 'verified_baseline');
+    // Legacy single-doc Config migration read fallback if any exists
+    const legacyConfig = await Config.findOne({ key: 'festivals' }).lean();
+    const legacyYearDates = (legacyConfig?.value?.dates || [])
+      .filter(d => isValidRealDateForYear(d, targetYear) && !excludedSet.has(d));
+
+    const resolved = await resolveYearWithPrecedenceAsync({
+      targetYear,
+      existingDoc: existing ? existing.toObject() : null,
+      apiEntries: legacyYearDates.map(d => normalizeEntryObject(d, 'verified_baseline'))
+    });
+
+    if (resolved.festivals.length === 0) {
+      return existing || null;
+    }
+
+    const preparedAt = new Date();
+    const docSource = summarizeYearDocSource(resolved.festivals, false);
     const saved = await Festival.findOneAndUpdate(
       { year: targetYear },
       {
         $set: {
           year: targetYear,
-          dates: entries.map(e => e.date),
-          extendedDates: entries.filter(e => e.extendedHours).map(e => e.date),
-          festivals: entries,
-          source: legacyConfig.source || 'Migrated Config Baseline',
-          updatedAt: new Date()
+          dates: resolved.dates,
+          extendedDates: resolved.extendedDates,
+          festivals: resolved.festivals,
+          excludedDates: resolved.excludedDates,
+          source: docSource,
+          lastSyncedAt: preparedAt,
+          updatedAt: preparedAt
         }
       },
       { upsert: true, new: true }
     );
+
+    if (!lastSuccessAt) lastSuccessAt = preparedAt;
     notifyCacheInvalidation();
     return saved;
-  }
+  })();
 
-  const verifiedBaseline = VERIFIED_FESTIVAL_BASELINES[targetYear];
-  if (verifiedBaseline && verifiedBaseline.length > 0 && excludedSet.size === 0) {
-    const entries = normalizeFestivalItems(verifiedBaseline, targetYear, 'verified_baseline');
-    const saved = await Festival.findOneAndUpdate(
-      { year: targetYear },
-      {
-        $setOnInsert: {
-          year: targetYear,
-          dates: entries.map(e => e.date),
-          extendedDates: entries.filter(e => e.extendedHours).map(e => e.date),
-          festivals: entries,
-          source: 'Verified Mathura / Drik Panchang Baseline',
-          updatedAt: new Date()
-        }
-      },
-      { upsert: true, new: true }
-    );
-    notifyCacheInvalidation();
-    return saved;
+  inflightPrepareByYear.set(targetYear, runPrepare);
+  try {
+    return await runPrepare;
+  } finally {
+    inflightPrepareByYear.delete(targetYear);
   }
-
-  return existing || null;
 }
 
 /**
- * Fetch festival dates and configuration for a given year from unified Festival store.
+ * Fetch festival dates and truthful status for a specific year.
  */
 async function fetchFestivals(year = getCurrentKolkataYear(), { seedBaseline = false } = {}) {
   const targetYear = Number(year);
@@ -453,8 +593,8 @@ async function fetchFestivals(year = getCurrentKolkataYear(), { seedBaseline = f
     let festDoc = await Festival.findOne({ year: targetYear }).lean();
 
     if ((!festDoc || !Array.isArray(festDoc.dates) || festDoc.dates.length === 0) && seedBaseline) {
-      const seeded = await ensureYearBaselineIfEmpty(targetYear);
-      festDoc = seeded ? (typeof seeded.toObject === 'function' ? seeded.toObject() : seeded) : null;
+      const prepared = await ensureYearPreparedIfEmpty(targetYear);
+      festDoc = prepared ? (typeof prepared.toObject === 'function' ? prepared.toObject() : prepared) : null;
     }
 
     if (festDoc && Array.isArray(festDoc.dates) && festDoc.dates.length > 0) {
@@ -465,14 +605,19 @@ async function fetchFestivals(year = getCurrentKolkataYear(), { seedBaseline = f
         .map(d => normalizeEntryObject(existingMap.get(d) || d, festDoc.source === 'Admin Manual Update' ? 'admin' : 'verified_baseline'));
 
       const extendedDates = entries.filter(e => e.extendedHours).map(e => e.date);
+      const yearStatus = computeStatusFromEntries(entries, {
+        liveApiSynced: isExternalSyncEnabled() && externalApiStatus === 'LIVE' && String(festDoc.source || '').includes('ShubhAI')
+      });
+      const reviewCount = entries.filter(e => e.needsReview && e.source !== 'admin').length;
 
       return {
-        status: status(),
+        status: yearStatus,
         year: targetYear,
         dates: entries.map(e => e.date),
         extendedDates,
         festivals: entries,
         count: entries.length,
+        reviewRequiredCount: reviewCount,
         source: festDoc.source || 'mongodb'
       };
     }
@@ -484,43 +629,50 @@ async function fetchFestivals(year = getCurrentKolkataYear(), { seedBaseline = f
     const entries = normalizeFestivalItems(legacyDates, targetYear, 'verified_baseline');
 
     return {
-      status: status(),
+      status: entries.length > 0 ? computeStatusFromEntries(entries) : 'UNAVAILABLE',
       year: targetYear,
       dates: entries.map(e => e.date),
       extendedDates: entries.filter(e => e.extendedHours).map(e => e.date),
       festivals: entries,
       count: entries.length,
+      reviewRequiredCount: 0,
       source: entries.length > 0 ? (configDoc?.source || 'legacy_config') : 'unavailable'
     };
   } catch (err) {
     console.error('[festivals integration] Error reading festival dates:', err.message);
     return {
-      status: 'FALLBACK',
+      status: 'UNAVAILABLE',
       year: targetYear,
       dates: [],
       extendedDates: [],
       festivals: [],
       count: 0,
+      reviewRequiredCount: 0,
       source: 'unavailable'
     };
   }
 }
 
 /**
- * Synchronize festival dates for a given year (or array of years) with Panchang provider or fallback.
+ * Synchronize / prepare festival dates for a year or range of years.
+ * - Offline Panchang preparation ALWAYS runs first (zero mandatory external dependency).
+ * - External ShubhAI HTTP requests are skipped completely when disabled or unconfigured.
+ * - Invalid external API keys surface honest error diagnostics without disrupting offline data.
  */
-async function syncFestivals({ apiKey, year, years, mockResponse, force = false, seedBaselineOnFailure = false } = {}) {
+async function syncFestivals({ apiKey, year, years, mockResponse, force = false, seedBaselineOnFailure = true, enableExternalSync } = {}) {
   if (Array.isArray(years) && years.length > 0) {
     const results = [];
     for (const y of years) {
-      results.push(await syncFestivals({ apiKey, year: Number(y), mockResponse, force, seedBaselineOnFailure }));
+      results.push(await syncFestivals({ apiKey, year: Number(y), mockResponse, force, seedBaselineOnFailure, enableExternalSync }));
     }
+    const health = await getHealthStatus();
     const allDates = Array.from(new Set(results.flatMap(r => r.dates || []))).sort();
     return {
       success: results.some(r => r.success),
-      status: status(),
-      errorType: lastErrorType,
-      errorMessage: lastErrorMessage,
+      status: health.status,
+      externalApiStatus: health.externalApiStatus,
+      errorType: health.errorType,
+      errorMessage: health.errorMessage,
       years: results.map(r => r.year),
       dates: allDates,
       count: allDates.length,
@@ -538,29 +690,38 @@ async function syncFestivals({ apiKey, year, years, mockResponse, force = false,
   }
   const currentYear = inferredYear || getCurrentKolkataYear();
   const key = getEffectiveFestivalKey(apiKey);
+  // External sync MUST be explicitly opted into via FESTIVAL_EXTERNAL_SYNC=true (or enableExternalSync: true);
+  // obsolete leftover FESTIVAL_API_KEY values cannot trigger outbound API calls when opted out.
+  const optedIn = enableExternalSync !== undefined
+    ? Boolean(enableExternalSync)
+    : (String(process.env.FESTIVAL_EXTERNAL_SYNC || '').trim().toLowerCase() === 'true');
+  const extEnabled = optedIn && Boolean(key);
   const now = Date.now();
 
-  const keyFingerprint = key ? `${key.length}:${key.slice(0, 4)}:${key.slice(-4)}` : '';
+  const keyFingerprint = key ? `${key.length}:${key.slice(0, 4)}:${key.slice(-4)}` : 'DISABLED';
   if (keyFingerprint !== lastCheckedKeyFingerprint) {
     syncCooldownByYear.clear();
     lastCheckedKeyFingerprint = keyFingerprint;
   }
 
-  // Handle controlled mock test mode (preserves Admin overrides & excludedDates cleanly)
+  // Controlled mock test mode
   if (mockResponse !== undefined) {
     const rawList = (typeof mockResponse === 'object' && mockResponse !== null && Array.isArray(mockResponse.festivals))
       ? mockResponse.festivals
       : [];
-    const entries = normalizeFestivalItems(rawList, currentYear, 'api');
+    const apiEntries = normalizeFestivalItems(rawList, currentYear, 'api');
+    const existingDoc = await Festival.findOne({ year: currentYear }).lean();
 
-    if (entries.length === 0) {
-      const existing = await fetchFestivals(currentYear, { seedBaseline: seedBaselineOnFailure });
-      currentStatus = key ? 'FALLBACK' : 'MISSING_KEY';
+    if (apiEntries.length === 0) {
+      if (seedBaselineOnFailure) await ensureYearPreparedIfEmpty(currentYear);
+      const existing = await fetchFestivals(currentYear);
+      externalApiStatus = 'INVALID_RESPONSE';
       lastErrorType = 'INVALID_RESPONSE';
-      lastErrorMessage = 'Provider returned zero valid festival dates.';
+      lastErrorMessage = 'Provider returned zero valid festival dates; offline calendar preserved.';
       return {
         success: false,
-        status: currentStatus,
+        status: existing.status,
+        externalApiStatus,
         errorType: lastErrorType,
         error: lastErrorMessage,
         year: currentYear,
@@ -571,44 +732,44 @@ async function syncFestivals({ apiKey, year, years, mockResponse, force = false,
       };
     }
 
-    const existingDoc = await Festival.findOne({ year: currentYear }).lean();
-    const merged = mergeExternalEntriesWithAdminOverrides(entries, existingDoc, currentYear);
+    const resolved = resolveYearWithPrecedence({ targetYear: currentYear, existingDoc, apiEntries });
     const syncedNow = new Date();
+    externalApiStatus = 'LIVE';
+    lastSuccessAt = syncedNow;
+    lastAttemptAt = syncedNow;
+    lastErrorType = 'NONE';
+    lastErrorMessage = null;
+    nextRefreshAt = new Date(now + ADMIN_COOLDOWN_MS);
 
     await Festival.findOneAndUpdate(
       { year: currentYear },
       {
         $set: {
           year: currentYear,
-          dates: merged.dates,
-          extendedDates: merged.extendedDates,
-          festivals: merged.festivals,
-          excludedDates: merged.excludedDates,
-          source: 'Controlled Mock / Test',
+          dates: resolved.dates,
+          extendedDates: resolved.extendedDates,
+          festivals: resolved.festivals,
+          excludedDates: resolved.excludedDates,
+          source: 'ShubhAI Mock / Verified Precedence',
           lastSyncedAt: syncedNow,
           updatedAt: syncedNow
         }
       },
       { upsert: true, new: true }
     );
-
-    currentStatus = 'LIVE';
-    lastSuccessAt = syncedNow;
-    lastAttemptAt = syncedNow;
-    lastErrorType = 'NONE';
-    lastErrorMessage = null;
-    nextRefreshAt = new Date(now + ADMIN_COOLDOWN_MS);
     notifyCacheInvalidation();
+    const yearStatus = computeStatusFromEntries(resolved.festivals, { liveApiSynced: true });
 
     return {
       success: true,
-      status: currentStatus,
+      status: yearStatus,
+      externalApiStatus: 'LIVE',
       errorType: 'NONE',
       year: currentYear,
-      dates: merged.dates,
-      extendedDates: merged.extendedDates,
-      festivals: merged.festivals,
-      count: merged.dates.length,
+      dates: resolved.dates,
+      extendedDates: resolved.extendedDates,
+      festivals: resolved.festivals,
+      count: resolved.dates.length,
       preservedPrevious: false,
       lastSuccessAt
     };
@@ -619,12 +780,57 @@ async function syncFestivals({ apiKey, year, years, mockResponse, force = false,
   }
 
   const runPromise = (async () => {
+    lastAttemptAt = new Date(now);
+
+    // Step A: Guarantee offline calculation/verified baseline preparation first (unless intentionally emptied)
+    let preparedDoc = await Festival.findOne({ year: currentYear }).lean();
+    if ((!preparedDoc || !Array.isArray(preparedDoc.dates) || preparedDoc.dates.length === 0) && seedBaselineOnFailure) {
+      const saved = await ensureYearPreparedIfEmpty(currentYear);
+      preparedDoc = saved ? (typeof saved.toObject === 'function' ? saved.toObject() : saved) : null;
+    }
+
+    // Step B: Stop external ShubhAI API calls completely when external sync is disabled
+    if (!extEnabled) {
+      const explicitlyEnabledWithoutKey =
+        apiKey === undefined &&
+        String(process.env.FESTIVAL_EXTERNAL_SYNC || '').trim().toLowerCase() === 'true';
+      externalApiStatus = explicitlyEnabledWithoutKey ? 'MISSING_KEY' : 'DISABLED';
+      lastErrorType = explicitlyEnabledWithoutKey ? 'MISSING_KEY' : 'NONE';
+      lastErrorMessage = explicitlyEnabledWithoutKey
+        ? 'FESTIVAL_EXTERNAL_SYNC=true requires a valid FESTIVAL_API_KEY; offline Mathura Panchang active.'
+        : null;
+      nextRefreshAt = new Date(now + ADMIN_COOLDOWN_MS);
+
+      const yearSnap = await fetchFestivals(currentYear);
+      const isSupported = yearSnap.count > 0;
+      if (isSupported) lastSuccessAt = lastSuccessAt || preparedDoc?.lastSyncedAt || new Date(now);
+
+      return {
+        success: isSupported,
+        status: yearSnap.status,
+        externalSyncEnabled: false,
+        externalApiStatus,
+        errorType: lastErrorType,
+        error: lastErrorMessage,
+        year: currentYear,
+        dates: yearSnap.dates,
+        extendedDates: yearSnap.extendedDates,
+        festivals: yearSnap.festivals,
+        count: yearSnap.count,
+        reviewRequiredCount: yearSnap.reviewRequiredCount || 0,
+        preservedPrevious: true
+      };
+    }
+
+    // Respect per-year cooldown on external requests
     const cooldownEntry = syncCooldownByYear.get(currentYear);
     if (!force && cooldownEntry && now < cooldownEntry.cooldownUntil) {
-      const existing = await fetchFestivals(currentYear, { seedBaseline: seedBaselineOnFailure });
+      const existing = await fetchFestivals(currentYear);
       return {
-        success: currentStatus === 'LIVE',
-        status: status(),
+        success: externalApiStatus === 'LIVE',
+        status: existing.status,
+        externalSyncEnabled: true,
+        externalApiStatus,
         errorType: lastErrorType,
         error: lastErrorMessage,
         year: currentYear,
@@ -636,29 +842,7 @@ async function syncFestivals({ apiKey, year, years, mockResponse, force = false,
       };
     }
 
-    lastAttemptAt = new Date(now);
-
-    if (!key) {
-      currentStatus = 'MISSING_KEY';
-      lastErrorType = 'MISSING_KEY';
-      lastErrorMessage = 'FESTIVAL_API_KEY is not configured.';
-      nextRefreshAt = new Date(now + ADMIN_COOLDOWN_MS);
-      syncCooldownByYear.set(currentYear, { attemptedAt: now, cooldownUntil: now + ADMIN_COOLDOWN_MS });
-
-      const existing = await fetchFestivals(currentYear, { seedBaseline: seedBaselineOnFailure });
-      return {
-        success: false,
-        status: 'MISSING_KEY',
-        errorType: 'MISSING_KEY',
-        error: lastErrorMessage,
-        year: currentYear,
-        dates: existing.dates,
-        extendedDates: existing.extendedDates,
-        count: existing.dates.length,
-        preservedPrevious: existing.dates.length > 0
-      };
-    }
-
+    // Step C: Optional external API sync (Tier 4)
     try {
       const url = `https://shubh.live/api/v1/panchang/festivals?lat=${LAT}&lon=${LON}&year=${currentYear}`;
       const res = await fetch(url, {
@@ -669,7 +853,7 @@ async function syncFestivals({ apiKey, year, years, mockResponse, force = false,
       if (!res.ok) {
         const errBody = await res.text().catch(() => '');
         const classified = classifyHttpFailure(res.status, errBody);
-        currentStatus = 'FALLBACK';
+        externalApiStatus = classified.errorType;
         lastErrorType = classified.errorType;
         lastErrorMessage = classified.errorMessage;
 
@@ -683,12 +867,14 @@ async function syncFestivals({ apiKey, year, years, mockResponse, force = false,
 
         nextRefreshAt = new Date(now + cooldownMs);
         syncCooldownByYear.set(currentYear, { attemptedAt: now, cooldownUntil: now + cooldownMs });
-        console.warn(`[festivals integration] ${classified.errorMessage} Preserving stored dates for ${currentYear}.`);
+        console.warn(`[festivals integration] ${classified.errorMessage}`);
 
-        const existing = await fetchFestivals(currentYear, { seedBaseline: seedBaselineOnFailure });
+        const existing = await fetchFestivals(currentYear);
         return {
           success: false,
-          status: 'FALLBACK',
+          status: existing.status,
+          externalSyncEnabled: true,
+          externalApiStatus,
           errorType: classified.errorType,
           error: classified.errorMessage,
           year: currentYear,
@@ -703,16 +889,18 @@ async function syncFestivals({ apiKey, year, years, mockResponse, force = false,
       try {
         data = await res.json();
       } catch {
-        currentStatus = 'FALLBACK';
+        externalApiStatus = 'INVALID_RESPONSE';
         lastErrorType = 'INVALID_RESPONSE';
-        lastErrorMessage = 'Festival API returned invalid JSON.';
+        lastErrorMessage = 'Optional Festival API returned invalid JSON; offline Panchang preserved.';
         nextRefreshAt = new Date(now + ADMIN_COOLDOWN_MS);
         syncCooldownByYear.set(currentYear, { attemptedAt: now, cooldownUntil: now + ADMIN_COOLDOWN_MS });
 
-        const existing = await fetchFestivals(currentYear, { seedBaseline: seedBaselineOnFailure });
+        const existing = await fetchFestivals(currentYear);
         return {
           success: false,
-          status: 'FALLBACK',
+          status: existing.status,
+          externalSyncEnabled: true,
+          externalApiStatus,
           errorType: 'INVALID_RESPONSE',
           error: lastErrorMessage,
           year: currentYear,
@@ -723,39 +911,22 @@ async function syncFestivals({ apiKey, year, years, mockResponse, force = false,
         };
       }
 
-      if (!data || !Array.isArray(data.festivals)) {
-        currentStatus = 'FALLBACK';
-        lastErrorType = 'INVALID_RESPONSE';
-        lastErrorMessage = 'Festival API response missing festivals array.';
-        nextRefreshAt = new Date(now + ADMIN_COOLDOWN_MS);
-        syncCooldownByYear.set(currentYear, { attemptedAt: now, cooldownUntil: now + ADMIN_COOLDOWN_MS });
-
-        const existing = await fetchFestivals(currentYear, { seedBaseline: seedBaselineOnFailure });
-        return {
-          success: false,
-          status: 'FALLBACK',
-          errorType: 'INVALID_RESPONSE',
-          error: lastErrorMessage,
-          year: currentYear,
-          dates: existing.dates,
-          extendedDates: existing.extendedDates,
-          count: existing.dates.length,
-          preservedPrevious: existing.dates.length > 0
-        };
-      }
-
-      const apiEntries = normalizeFestivalItems(data.festivals, currentYear, 'api');
+      const apiEntries = (data && Array.isArray(data.festivals))
+        ? normalizeFestivalItems(data.festivals, currentYear, 'api')
+        : [];
       if (apiEntries.length === 0) {
-        currentStatus = 'FALLBACK';
+        externalApiStatus = 'INVALID_RESPONSE';
         lastErrorType = 'INVALID_RESPONSE';
-        lastErrorMessage = `Festival API returned zero valid dates for year ${currentYear}.`;
+        lastErrorMessage = `Optional Festival API returned zero valid dates for year ${currentYear}; offline Panchang preserved.`;
         nextRefreshAt = new Date(now + ADMIN_COOLDOWN_MS);
         syncCooldownByYear.set(currentYear, { attemptedAt: now, cooldownUntil: now + ADMIN_COOLDOWN_MS });
 
-        const existing = await fetchFestivals(currentYear, { seedBaseline: seedBaselineOnFailure });
+        const existing = await fetchFestivals(currentYear);
         return {
           success: false,
-          status: 'FALLBACK',
+          status: existing.status,
+          externalSyncEnabled: true,
+          externalApiStatus,
           errorType: 'INVALID_RESPONSE',
           error: lastErrorMessage,
           year: currentYear,
@@ -766,60 +937,63 @@ async function syncFestivals({ apiKey, year, years, mockResponse, force = false,
         };
       }
 
-      // Merge incoming API records while preserving Admin-added/edited/deleted entries
       const existingDoc = await Festival.findOne({ year: currentYear }).lean();
-      const merged = mergeExternalEntriesWithAdminOverrides(apiEntries, existingDoc, currentYear);
+      const resolved = resolveYearWithPrecedence({ targetYear: currentYear, existingDoc, apiEntries });
       const syncedNow = new Date();
+      externalApiStatus = 'LIVE';
+      lastSuccessAt = syncedNow;
+      lastErrorType = 'NONE';
+      lastErrorMessage = null;
+      nextRefreshAt = new Date(now + ADMIN_COOLDOWN_MS);
+      syncCooldownByYear.set(currentYear, { attemptedAt: now, cooldownUntil: now + ADMIN_COOLDOWN_MS });
 
       await Festival.findOneAndUpdate(
         { year: currentYear },
         {
           $set: {
             year: currentYear,
-            dates: merged.dates,
-            extendedDates: merged.extendedDates,
-            festivals: merged.festivals,
-            excludedDates: merged.excludedDates,
-            source: 'ShubhAI Panchang API',
+            dates: resolved.dates,
+            extendedDates: resolved.extendedDates,
+            festivals: resolved.festivals,
+            excludedDates: resolved.excludedDates,
+            source: summarizeYearDocSource(resolved.festivals, true),
             lastSyncedAt: syncedNow,
             updatedAt: syncedNow
           }
         },
         { upsert: true, new: true }
       );
-
-      currentStatus = 'LIVE';
-      lastSuccessAt = syncedNow;
-      lastErrorType = 'NONE';
-      lastErrorMessage = null;
-      nextRefreshAt = new Date(now + ADMIN_COOLDOWN_MS);
-      syncCooldownByYear.set(currentYear, { attemptedAt: now, cooldownUntil: now + ADMIN_COOLDOWN_MS });
       notifyCacheInvalidation();
 
+      const liveStatus = computeStatusFromEntries(resolved.festivals, { liveApiSynced: true });
       return {
         success: true,
-        status: 'LIVE',
+        status: liveStatus,
+        externalSyncEnabled: true,
+        externalApiStatus: 'LIVE',
         errorType: 'NONE',
         year: currentYear,
-        dates: merged.dates,
-        extendedDates: merged.extendedDates,
-        festivals: merged.festivals,
-        count: merged.dates.length,
+        dates: resolved.dates,
+        extendedDates: resolved.extendedDates,
+        festivals: resolved.festivals,
+        count: resolved.dates.length,
         preservedPrevious: false,
         lastSuccessAt
       };
     } catch (err) {
-      currentStatus = 'FALLBACK';
+      externalApiStatus = 'NETWORK_ERROR';
       lastErrorType = 'NETWORK_ERROR';
-      lastErrorMessage = err.message || 'Network failure contacting Festival API.';
+      lastErrorMessage = `${err.message || 'Network failure'}; offline Mathura Panchang active.`;
       nextRefreshAt = new Date(now + ADMIN_COOLDOWN_MS);
       syncCooldownByYear.set(currentYear, { attemptedAt: now, cooldownUntil: now + ADMIN_COOLDOWN_MS });
-      console.warn('[festivals integration] Live sync failed:', err.message);
+      console.warn('[festivals integration] Optional API sync failed:', err.message);
 
-      const existing = await fetchFestivals(currentYear, { seedBaseline: seedBaselineOnFailure });
+      const existing = await fetchFestivals(currentYear);
       return {
         success: false,
-        status: 'FALLBACK',
+        status: existing.status,
+        externalSyncEnabled: true,
+        externalApiStatus,
         errorType: 'NETWORK_ERROR',
         error: lastErrorMessage,
         year: currentYear,
@@ -855,16 +1029,11 @@ async function ensureFestivalsForYears(years = []) {
     const hasDates = existing && Array.isArray(existing.dates) && existing.dates.length > 0;
     const adminCleared = existing && (!existing.dates || existing.dates.length === 0) && Array.isArray(existing.excludedDates) && existing.excludedDates.length > 0;
     if (!hasDates && !adminCleared) {
-      await syncFestivals({ year: y, seedBaselineOnFailure: true });
+      await ensureYearPreparedIfEmpty(y);
     }
   }
 }
 
-/**
- * Admin manual addition / update of festival date.
- * Marks entry `source: 'admin'` so future external API syncs preserve it.
- * Note: Never touches confirmed bookings or Slot documents.
- */
 async function addFestivalDate(dateStr, year = null, name = null, options = {}) {
   if (!isValidRealDateForYear(dateStr)) {
     throw new Error('Invalid date format. Expected valid YYYY-MM-DD.');
@@ -894,13 +1063,20 @@ async function addFestivalDate(dateStr, year = null, name = null, options = {}) 
     : (prevForDate?.slotCapacity ?? null);
   const slotCapacity = Number.isFinite(slotCapacityRaw) && slotCapacityRaw > 0 ? Math.round(slotCapacityRaw) : null;
 
+  const cleanName = (name && String(name).trim()) || prevForDate?.name || inferred.name || 'Mandir Parv / Festival';
   const entry = {
     date: dateStr,
-    name: (name && String(name).trim()) || prevForDate?.name || inferred.name || 'Mandir Parv / Festival',
+    name: cleanName,
+    festivalNames: prevForDate?.festivalNames?.length && cleanName === prevForDate.name ? prevForDate.festivalNames : [cleanName],
     crowdImpact,
     extendedHours,
     slotCapacity,
-    source: 'admin'
+    source: 'admin',
+    needsReview: false,
+    reviewReason: null,
+    approvedBy: options?.approvedBy || null,
+    approvedAt: options?.approvedBy ? new Date() : null,
+    calculationNote: prevForDate?.calculationNote || null
   };
 
   const filtered = existingEntries.filter(f => f.date !== dateStr);
@@ -931,10 +1107,7 @@ async function addFestivalDate(dateStr, year = null, name = null, options = {}) 
   return fetchFestivals(currentYear);
 }
 
-/**
- * Admin manual update of an existing festival date or configuration.
- */
-async function updateFestivalDate({ oldDate, date, name, year, crowdImpact, extendedHours, slotCapacity } = {}) {
+async function updateFestivalDate({ oldDate, date, name, year, crowdImpact, extendedHours, slotCapacity, approvedBy } = {}) {
   const newDate = (date || oldDate || '').trim();
   if (!isValidRealDateForYear(newDate)) {
     throw new Error('Invalid new date format. Expected valid YYYY-MM-DD.');
@@ -950,14 +1123,61 @@ async function updateFestivalDate({ oldDate, date, name, year, crowdImpact, exte
     await removeFestivalDate(oldDate, oldYear);
   }
 
-  return addFestivalDate(newDate, targetYear, name, { crowdImpact, extendedHours, slotCapacity });
+  return addFestivalDate(newDate, targetYear, name, { crowdImpact, extendedHours, slotCapacity, approvedBy });
 }
 
-/**
- * Admin manual removal of festival date.
- * Records removed date in `excludedDates` so future external API syncs do not re-add it.
- * Note: Never alters or invalidates existing Slot or Family bookings for that date.
- */
+async function approveFestivalDate({ date, year, approvedBy = 'admin', approveAll = false, approveCalculated = false, applySuggestedHours = true } = {}) {
+  const targetYear = Number(year || (date ? String(date).slice(0, 4) : getCurrentKolkataYear()));
+  const doc = await Festival.findOne({ year: targetYear });
+  if (!doc || !Array.isArray(doc.festivals) || doc.festivals.length === 0) {
+    throw new Error(`No festival records found for year ${targetYear}.`);
+  }
+
+  const now = new Date();
+  let updatedCount = 0;
+
+  doc.festivals = doc.festivals.map(raw => {
+    const entry = normalizeEntryObject(raw, raw?.source || 'calculated');
+    const matchesTarget = approveCalculated
+      ? (entry.source === 'calculated' || entry.needsReview)
+      : (approveAll ? entry.needsReview : entry.date === date);
+
+    if (matchesTarget) {
+      updatedCount++;
+      const activatedExt = applySuggestedHours
+        ? Boolean(entry.extendedHours || entry.suggestedExtendedHours)
+        : Boolean(entry.extendedHours);
+      const activatedCap = applySuggestedHours
+        ? (entry.slotCapacity ?? entry.suggestedSlotCapacity ?? null)
+        : (entry.slotCapacity ?? null);
+      return {
+        ...entry,
+        extendedHours: activatedExt,
+        slotCapacity: activatedCap,
+        source: 'admin',
+        needsReview: false,
+        reviewReason: null,
+        approvedBy: String(approvedBy || 'admin'),
+        approvedAt: now
+      };
+    }
+    return entry;
+  });
+
+  if (updatedCount === 0) {
+    throw new Error(approveAll ? `No pending review items for ${targetYear}.` : `Festival date ${date} not found in ${targetYear}.`);
+  }
+
+  doc.extendedDates = doc.festivals.filter(f => Boolean(f.extendedHours)).map(f => f.date).sort();
+  doc.source = summarizeYearDocSource(doc.festivals, false);
+  doc.updatedAt = now;
+  doc.markModified('festivals');
+  await doc.save();
+
+  notifyCacheInvalidation();
+  return fetchFestivals(targetYear);
+}
+
 async function removeFestivalDate(dateStr, year = null) {
   if (!dateStr || !/^\d{4}-\d{2}-\d{2}$/.test(dateStr)) {
     throw new Error('Invalid date format. Expected YYYY-MM-DD.');
@@ -977,33 +1197,65 @@ async function removeFestivalDate(dateStr, year = null) {
   return fetchFestivals(currentYear);
 }
 
-/**
- * Comprehensive health summary for Admin Dashboard.
- */
 async function getHealthStatus() {
   const docs = await Festival.find({}).sort({ year: 1 }).lean();
-  const yearsSummary = docs.map(d => ({
-    year: d.year,
-    count: Array.isArray(d.dates) ? d.dates.length : 0,
-    extendedCount: Array.isArray(d.extendedDates) ? d.extendedDates.length : 0,
-    adminOverrideCount: Array.isArray(d.festivals) ? d.festivals.filter(f => f.source === 'admin').length : 0,
-    source: d.source || 'mongodb',
-    updatedAt: d.updatedAt || null,
-    lastSyncedAt: d.lastSyncedAt || null
-  }));
+  const allEntries = [];
+  const yearsSummary = docs.map(d => {
+    const entries = (Array.isArray(d.festivals) && d.festivals.length > 0 ? d.festivals : (d.dates || []))
+      .map(x => normalizeEntryObject(x, 'verified_baseline'));
+    allEntries.push(...entries);
+    const reviewCount = entries.filter(e => e.needsReview && e.source !== 'admin').length;
+    return {
+      year: d.year,
+      count: Array.isArray(d.dates) ? d.dates.length : 0,
+      extendedCount: Array.isArray(d.extendedDates) ? d.extendedDates.length : 0,
+      adminOverrideCount: entries.filter(f => f.source === 'admin').length,
+      reviewRequiredCount: reviewCount,
+      status: computeStatusFromEntries(entries, {
+        liveApiSynced: isExternalSyncEnabled() && externalApiStatus === 'LIVE' && String(d.source || '').includes('ShubhAI')
+      }),
+      source: d.source || 'mongodb',
+      updatedAt: d.updatedAt || null,
+      lastSyncedAt: d.lastSyncedAt || null
+    };
+  });
+
   const availableYears = yearsSummary.filter(y => y.count > 0).map(y => y.year);
   const totalFestivalDates = yearsSummary.reduce((sum, y) => sum + y.count, 0);
+  const verifiedCount = allEntries.filter(e => ['admin', 'verified_baseline', 'verified_regional'].includes(e.source)).length;
+  const calculatedCount = allEntries.filter(e => e.source === 'calculated').length;
+  const reviewRequiredEntries = allEntries
+    .filter(e => e.needsReview && e.source !== 'admin')
+    .map(e => ({ date: e.date, name: e.name, reviewReason: e.reviewReason }));
+
+  const extEnabled = isExternalSyncEnabled();
+  const explicitEnableWithoutKey =
+    String(process.env.FESTIVAL_EXTERNAL_SYNC || '').trim().toLowerCase() === 'true' && !extEnabled;
   const errInfo = getErrorInfo();
+  const overallStatus = computeStatusFromEntries(allEntries, {
+    liveApiSynced: extEnabled && externalApiStatus === 'LIVE' && docs.some(d => String(d.source || '').includes('ShubhAI'))
+  });
+  const latestUpdate = yearsSummary
+    .map(y => y.lastSyncedAt || y.updatedAt)
+    .filter(Boolean)
+    .sort((a, b) => new Date(b) - new Date(a))[0] || null;
 
   return {
-    status: status(),
+    status: overallStatus,
+    externalSyncEnabled: extEnabled,
+    externalApiStatus: extEnabled ? externalApiStatus : (explicitEnableWithoutKey ? 'MISSING_KEY' : 'DISABLED'),
     errorType: errInfo.errorType,
     errorMessage: errInfo.errorMessage,
-    lastSuccessAt,
+    calculationSource: 'Verified Mathura Baselines (2026-2028) + Offline VSOP87 Panchang (@ishubhamx/panchangam-js)',
+    lastSuccessAt: lastSuccessAt || latestUpdate,
     lastAttemptAt,
     nextScheduledRefresh: nextRefreshAt || new Date(Date.now() + ADMIN_COOLDOWN_MS),
     availableYears,
     totalFestivalDates,
+    verifiedCount,
+    calculatedCount,
+    reviewRequiredCount: reviewRequiredEntries.length,
+    reviewRequiredEntries,
     yearsSummary
   };
 }
@@ -1018,15 +1270,19 @@ module.exports = {
   syncFestivals,
   syncCurrentAndUpcomingYears,
   ensureFestivalsForYears,
-  ensureYearBaselineIfEmpty,
+  ensureYearBaselineIfEmpty: ensureYearPreparedIfEmpty,
+  ensureYearPreparedIfEmpty,
   addFestivalDate,
   updateFestivalDate,
+  approveFestivalDate,
   removeFestivalDate,
   inferFestivalMetadata,
   getKnownFestivalName,
   isValidRealDateForYear,
+  isExternalSyncEnabled,
   resetIntegrationState,
   registerCacheInvalidator,
   VERIFIED_FESTIVAL_BASELINES,
+  VERIFIED_REGIONAL_MAP,
   BASELINE_FESTIVALS
 };

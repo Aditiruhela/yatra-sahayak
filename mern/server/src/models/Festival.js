@@ -12,6 +12,7 @@ const FestivalEntrySchema = new mongoose.Schema(
   {
     date: { type: String, required: true }, // 'YYYY-MM-DD'
     name: { type: String, default: 'Mandir Parv / Festival' },
+    festivalNames: { type: [String], default: [] },
     crowdImpact: {
       type: String,
       enum: ['major', 'moderate', 'observance'],
@@ -19,11 +20,18 @@ const FestivalEntrySchema = new mongoose.Schema(
     },
     extendedHours: { type: Boolean, default: false },
     slotCapacity: { type: Number, default: null },
+    suggestedExtendedHours: { type: Boolean, default: false },
+    suggestedSlotCapacity: { type: Number, default: null },
     source: {
       type: String,
-      enum: ['admin', 'api', 'verified_baseline', 'manual', 'migration'],
+      enum: ['admin', 'verified_baseline', 'verified_regional', 'calculated', 'api', 'manual', 'migration'],
       default: 'verified_baseline'
-    }
+    },
+    needsReview: { type: Boolean, default: false },
+    reviewReason: { type: String, default: null },
+    approvedBy: { type: String, default: null },
+    approvedAt: { type: Date, default: null },
+    calculationNote: { type: String, default: null }
   },
   { _id: false }
 );

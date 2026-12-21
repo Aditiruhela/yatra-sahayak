@@ -24,13 +24,12 @@ const SlotSchema = new mongoose.Schema({
 });
 
 // Sync slotCode and slotId if either is populated
-SlotSchema.pre('validate', function(next) {
+SlotSchema.pre('validate', async function() {
   if (this.slotCode && !this.slotId) this.slotId = this.slotCode;
   if (this.slotId && !this.slotCode) this.slotCode = this.slotId;
   if (!this.slotKey && this.date && (this.slotCode || this.slotId)) {
     this.slotKey = `${this.date}_${this.slotCode || this.slotId}`;
   }
-  next();
 });
 
 // Phase 1 requirement: Slot unique index on (date, slotCode)

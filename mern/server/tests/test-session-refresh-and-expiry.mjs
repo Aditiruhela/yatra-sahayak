@@ -28,7 +28,7 @@ process.env.MONGODB_MEMORY = 'true';
 const require = createRequire(import.meta.url);
 const jwt = require('jsonwebtoken');
 const bcrypt = require('bcryptjs');
-const { app } = require('../src/index.js');
+const { createApp } = require('../src/index.js');
 const { env } = require('../src/config/env.js');
 const { connectDB, disconnectDB } = require('../src/config/db.js');
 const User = require('../src/models/User.js');
@@ -264,12 +264,21 @@ async function runTests() {
     }]
   });
 
-  const server = http.createServer(app);
+  const server = http.createServer(createApp());
   await new Promise(resolve => server.listen(0, '127.0.0.1', resolve));
   const { port } = server.address();
   const appUrl = `http://127.0.0.1:${port}`;
   const apiUrl = `${appUrl}/api`;
-  console.log(`[Test Server] Listening at ${appUrl}`);
+  console.log(`[Test Server] Part A listening at ${appUrl}`);
+
+  const browserServer = http.createServer(createApp());
+  await new Promise(resolve => browserServer.listen(0, '127.0.0.1', resolve));
+  const browserAppUrl = `http://127.0.0.1:${browserServer.address().port}`;
+  console.log(`[Test Server] Part B isolated browser server at ${browserAppUrl}`);
+
+  const rateServer = http.createServer(createApp({ rateLimitMax: 3 }));
+  await new Promise(resolve => rateServer.listen(0, '127.0.0.1', resolve));
+  const rateApiUrl = `http://127.0.0.1:${rateServer.address().port}/api`;
 
   const origFetch = global.fetch;
   const partAFetch = (url, opts = {}) =>
@@ -628,7 +637,7 @@ async function runTests() {
       `));
     };
 
-    await cdp.send('Page.navigate', { url: appUrl });
+    await cdp.send('Page.navigate', { url: browserAppUrl });
     await waitFor(() => cdp.eval(`return document.readyState === 'complete' && document.body.innerText.includes('Yatra Sahayak');`));
     await signAdminInUi();
 
@@ -940,6 +949,71 @@ async function runTests() {
     `);
     await waitFor(() => cdp.eval(`return document.body.innerText.includes('Login / Sign Up') && localStorage.getItem('yatra_auth') === null;`));
 
+    // ── PART C: PROXY CLIENT IP ISOLATION, GENUINE 429 & RETRY-AFTER BOUNDING ──
+    console.log('\n[Part C] Verifying Render trust proxy IP isolation, genuine 429 + Retry-After...');
+    const ipAReqs = [];
+    for (let i = 0; i < 4; i++) {
+      ipAReqs.push(await origFetch(`${rateApiUrl}/crowd/forecast`, { headers: { 'X-Forwarded-For': '198.51.100.10' } }));
+    }
+    assert.strictEqual(ipAReqs[0].status, 200);
+    assert.strictEqual(ipAReqs[2].status, 200);
+    assert.strictEqual(ipAReqs[3].status, 429, '4th request from same forwarded IP must hit 429');
+    const retryAfterHdr = ipAReqs[3].headers.get('Retry-After');
+    assert.ok(retryAfterHdr && Number(retryAfterHdr) >= 1, `Expected valid Retry-After header, got ${retryAfterHdr}`);
+
+    const ipBRes = await origFetch(`${rateApiUrl}/crowd/forecast`, { headers: { 'X-Forwarded-For': '198.51.100.20' } });
+    assert.strictEqual(ipBRes.status, 200, 'Distinct X-Forwarded-For IP behind trust proxy must keep independent bucket');
+    const healthExempt = await origFetch(`${rateApiUrl}/health`, { headers: { 'X-Forwarded-For': '198.51.100.10' } });
+    assert.strictEqual(healthExempt.status, 200, '/api/health stays responsive under rate pressure');
+
+    // Ensure we genuinely leave HomePage (unmount forecast cards) before intercepting Home's /crowd/forecast fetch
+    await cdp.eval(`
+      [...document.querySelectorAll('nav button')].find(b => b.textContent.includes('Guidelines'))?.click();
+    `);
+    await waitFor(() => cdp.eval(`
+      return !document.querySelector('.forecast-day-card') &&
+        document.body.innerText.includes('Daily Temple Aarti Schedule');
+    `));
+
+    // Verify real compiled React bundle respects HTTP 429 + Retry-After cleanly (bounded 1-shot retry on GET, zero /auth/refresh)
+    let interceptedForecastCount = 0;
+    const unsubFetch = cdp.on('Fetch.requestPaused', async (ev) => {
+      if (ev.request.url.includes('/api/crowd/forecast')) {
+        interceptedForecastCount++;
+        if (interceptedForecastCount === 1) {
+          await cdp.send('Fetch.fulfillRequest', {
+            requestId: ev.requestId,
+            responseCode: 429,
+            responseHeaders: [
+              { name: 'Content-Type', value: 'application/json' },
+              { name: 'Retry-After', value: '1' }
+            ],
+            body: Buffer.from(JSON.stringify({ error: 'Too many requests', retryAfterSeconds: 1 })).toString('base64')
+          });
+          return;
+        }
+      }
+      await cdp.send('Fetch.continueRequest', { requestId: ev.requestId }).catch(() => {});
+    });
+    await cdp.send('Fetch.enable', { patterns: [{ urlPattern: '*crowd/forecast*' }] });
+    const markC = networkLog.length;
+    const startedAtC = Date.now();
+    await cdp.eval(`
+      [...document.querySelectorAll('nav button')].find(b => b.textContent.includes('Home')).click();
+    `);
+    await waitFor(() => cdp.eval(`
+      return document.querySelectorAll('.forecast-day-card').length >= 5;
+    `));
+    const elapsedC = Date.now() - startedAtC;
+    await cdp.send('Fetch.disable');
+    unsubFetch();
+    const partCLogs = networkLog.slice(markC);
+    const refreshCallsC = partCLogs.filter(r => r.url.endsWith('/api/auth/refresh'));
+    assert.strictEqual(interceptedForecastCount, 2, `Expected 1 initial 429 + 1 bounded Retry-After retry (2 total), got ${interceptedForecastCount}`);
+    assert.ok(elapsedC >= 850, `Expected bounded Retry-After delay (~1000ms), elapsed=${elapsedC}ms`);
+    assert.strictEqual(refreshCallsC.length, 0, 'HTTP 429 must NEVER trigger /api/auth/refresh');
+    console.log(`[PASS] Part C: Render trust proxy IP isolation, genuine 429 Retry-After header & bounded Chrome retry (${elapsedC}ms, 2 calls, 0 refresh) verified`);
+
     console.log('\n🎉 ALL SESSION REFRESH, EXPIRY & HEADLESS CHROME TESTS PASSED!\n');
   } finally {
     global.fetch = origFetch;
@@ -957,6 +1031,8 @@ async function runTests() {
       try { fs.rmSync(profileDir, { recursive: true, force: true }); } catch {}
     }
     server.close();
+    browserServer.close();
+    rateServer.close();
     await disconnectDB();
   }
 }

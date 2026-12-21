@@ -6,6 +6,7 @@
  */
 
 const festivalsIntegration = require('../integrations/festivals');
+const mathuraPanchangEngine = require('./mathuraPanchangEngine');
 
 async function syncFestivals({ apiKey, year, years, mockResponse, force = false } = {}) {
   return festivalsIntegration.syncFestivals({
@@ -14,13 +15,15 @@ async function syncFestivals({ apiKey, year, years, mockResponse, force = false 
     years,
     mockResponse,
     force,
-    seedBaselineOnFailure: false
+    seedBaselineOnFailure: true
   });
 }
 
 module.exports = {
   syncFestivals,
   syncCurrentAndUpcomingYears: festivalsIntegration.syncCurrentAndUpcomingYears,
+  calculateFestivalsForYear: mathuraPanchangEngine.calculateFestivalsForYear,
+  isYearSupportedOffline: mathuraPanchangEngine.isYearSupportedOffline,
   BASELINE_FESTIVALS: festivalsIntegration.BASELINE_FESTIVALS,
   VERIFIED_FESTIVAL_BASELINES: festivalsIntegration.VERIFIED_FESTIVAL_BASELINES
 };

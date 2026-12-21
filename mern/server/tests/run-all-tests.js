@@ -24,6 +24,7 @@ try {
   require('./unit/qrService.test')();
   require('./unit/privacyService.test')();
   require('./unit/cloakroomBilling.test')();
+  require('./unit/mathuraPanchangEngine.test')();
   console.log('✅ ALL PURE FUNCTION UNIT TESTS PASSED.\n');
 } catch (err) {
   console.error('❌ Unit test failure:', err.message);
@@ -42,6 +43,7 @@ const serverSuites = [
   { name: 'Phase 5: Gate Check-in & HMAC QR', file: 'test-phase5-checkin.js' },
   { name: 'Phase 5B: Smart Cloakroom, Overstay Penalty & Live Occupancy (ReplicaSet)', file: 'test-cloakroom-occupancy-system.js' },
   { name: 'Phase 6: Integrations & AI Guardrails', file: 'test-phase6-integrations.js' },
+  { name: 'Phase 6B: Offline Mathura Panchang, Weather & Midnight Calendar', file: 'test-festival-weather-calendar.js' },
   { name: 'Assistant Security & Grounded Suite', file: 'test-assistant-security.js' },
   { name: 'Phase 8: Fairness, Privacy & Reconcile', file: 'test-phase8-fairness-privacy.js' },
   { name: 'Phase 9: Full Flow Integration', file: 'test-phase9-fullflow.js' },
@@ -62,7 +64,11 @@ console.log('\n✅ ALL SERVER INTEGRATION TESTS PASSED.\n');
 // 3. Frontend Production Build & Bundle Secret Audit
 console.log('─── PART 3: REACT FRONTEND PRODUCTION BUILD & AUDIT ───');
 const clientTestPath = path.resolve(__dirname, '../../client/tests/test-phase7-frontend.js');
-const clientResult = spawnSync('node', [clientTestPath], { stdio: 'inherit', cwd: path.resolve(__dirname, '../../client') });
+const clientResult = spawnSync('node', [clientTestPath], {
+  stdio: 'inherit',
+  cwd: path.resolve(__dirname, '../../client'),
+  env: { ...process.env, NODE_ENV: 'production' }
+});
 if (clientResult.status !== 0) {
   console.error('❌ Frontend build and verification suite failed.');
   process.exit(1);

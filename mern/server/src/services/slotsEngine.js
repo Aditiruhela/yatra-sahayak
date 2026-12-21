@@ -97,13 +97,23 @@ async function loadFestivalSnapshot(forceRefresh = false) {
             : { name: storedEntry?.name || 'Mandir Parv / Festival', crowdImpact: 'major', extendedHours: false, slotCapacity: null };
 
           const name = (storedEntry?.name && storedEntry.name.trim()) || inferred.name;
+          const festivalNames = Array.isArray(storedEntry?.festivalNames) && storedEntry.festivalNames.length > 0
+            ? storedEntry.festivalNames
+            : [name];
           const crowdImpact = storedEntry?.crowdImpact || inferred.crowdImpact;
-          const extendedHours = storedEntry && typeof storedEntry.extendedHours === 'boolean'
+          const entrySource = storedEntry?.source || fest.source || 'verified_baseline';
+          const isNeedsReview = Boolean(storedEntry?.needsReview && entrySource !== 'admin');
+          // Unverified / review-pending dates never alter operational hours or booking capacities automatically
+          const isApprovedScheduleSource = ['admin', 'verified_baseline', 'verified_regional', 'config'].includes(entrySource) ||
+            String(fest.source || '').includes('Verified');
+          const rawExtended = storedEntry && typeof storedEntry.extendedHours === 'boolean'
             ? storedEntry.extendedHours
             : (docExtendedSet.size > 0 ? docExtendedSet.has(d) : Boolean(inferred.extendedHours));
-          const slotCapacity = (storedEntry && Number.isFinite(Number(storedEntry.slotCapacity)) && Number(storedEntry.slotCapacity) > 0)
+          const extendedHours = (isApprovedScheduleSource && !isNeedsReview) ? rawExtended : false;
+          const rawCap = (storedEntry && Number.isFinite(Number(storedEntry.slotCapacity)) && Number(storedEntry.slotCapacity) > 0)
             ? Number(storedEntry.slotCapacity)
             : (inferred.slotCapacity || null);
+          const slotCapacity = (isApprovedScheduleSource && !isNeedsReview) ? rawCap : null;
 
           if (!namesByDate[d]) namesByDate[d] = name;
           if (extendedHours) extendedSet.add(d);
@@ -111,10 +121,16 @@ async function loadFestivalSnapshot(forceRefresh = false) {
           detailsByDate[d] = {
             date: d,
             name,
+            festivalNames,
             crowdImpact,
             extendedHours,
             slotCapacity,
-            source: storedEntry?.source || fest.source || 'verified_baseline'
+            suggestedExtendedHours: Boolean(storedEntry?.suggestedExtendedHours || rawExtended),
+            suggestedSlotCapacity: storedEntry?.suggestedSlotCapacity ?? rawCap,
+            source: entrySource,
+            needsReview: isNeedsReview,
+            reviewReason: entrySource !== 'admin' ? (storedEntry?.reviewReason || null) : null,
+            approvedBy: storedEntry?.approvedBy || null
           };
         }
       }
@@ -135,10 +151,14 @@ async function loadFestivalSnapshot(forceRefresh = false) {
         detailsByDate[d] = {
           date: d,
           name: meta.name,
+          festivalNames: [meta.name],
           crowdImpact: meta.crowdImpact,
           extendedHours: meta.extendedHours,
           slotCapacity: meta.slotCapacity || null,
-          source: doc?.source || 'config'
+          source: doc?.source || 'config',
+          needsReview: false,
+          reviewReason: null,
+          approvedBy: null
         };
       }
     }

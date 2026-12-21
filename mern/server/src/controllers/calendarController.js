@@ -119,6 +119,7 @@ async function getMonthCalendar(req, res) {
         festivalDataAvailable
       });
 
+      const dayMeta = prediction.isFestival ? detailsByDate[dateStr] : null;
       days.push({
         day,
         dateStr,
@@ -128,6 +129,9 @@ async function getMonthCalendar(req, res) {
         hasExtendedHours: prediction.hasExtendedHours,
         slotCapacity: prediction.slotCapacity,
         festivalName: prediction.festivalName,
+        festivalNames: dayMeta?.festivalNames || (prediction.festivalName ? [prediction.festivalName] : []),
+        needsReview: Boolean(dayMeta?.needsReview),
+        reviewReason: dayMeta?.reviewReason || null,
         expectedCrowd: prediction.expectedCrowd,
         isEstimate: true,
         estimateLabel: prediction.estimateLabel,
@@ -141,14 +145,23 @@ async function getMonthCalendar(req, res) {
     }
 
     const festivalDataStatus = festivalDataAvailable
-      ? (festivalYearInfo.status === 'LIVE' ? 'live' : 'verified_baseline')
-      : 'incomplete';
+      ? (festivalYearInfo.status || 'OFFLINE VERIFIED')
+      : 'UNAVAILABLE';
+    const reviewRequiredCount = festivalYearInfo?.reviewRequiredCount || 0;
+    const weatherSuffix = weatherRes.status === 'LIVE'
+      ? '5-day window includes live/cached Mathura weather (IST); beyond 5 days uses neutral weather.'
+      : 'Weather API unavailable (neutral 1.0x applied).';
 
-    const dataCompletenessNote = !festivalDataAvailable
-      ? `No verified festival dates stored for ${year}. Crowd estimates reflect weekday/weekend and booking occupancy baselines only.`
-      : (weatherRes.status === 'LIVE'
-        ? 'Crowd figures are model estimates (not live gate counts). 5-day window includes live/cached Mathura weather (IST); beyond 5 days uses neutral weather + verified calendar.'
-        : 'Crowd figures are model estimates (not live gate counts). Weather API unavailable (neutral 1.0x applied); festival estimates reflect verified calendar.');
+    let dataCompletenessNote;
+    if (!festivalDataAvailable) {
+      dataCompletenessNote = `Festival calendar UNAVAILABLE for ${year} (unsupported horizon; dates are never fabricated). Crowd estimates reflect weekday/weekend and booking occupancy baselines only.`;
+    } else if (festivalDataStatus === 'REVIEW REQUIRED') {
+      dataCompletenessNote = `Model estimates (not live gate counts). ${year} uses Mathura Panchang calculations (${reviewRequiredCount} date(s) awaiting Admin review). ${weatherSuffix}`;
+    } else if (festivalDataStatus === 'CALCULATED' || festivalDataStatus === 'PARTIAL COVERAGE') {
+      dataCompletenessNote = `Model estimates (not live gate counts). ${year} reflects Mathura Panchang astronomical calculations & verified regional records. ${weatherSuffix}`;
+    } else {
+      dataCompletenessNote = `Crowd figures are model estimates (not live gate counts). Verified Mathura calendar active. ${weatherSuffix}`;
+    }
 
     return res.json({
       year,
@@ -157,6 +170,9 @@ async function getMonthCalendar(req, res) {
       isEstimate: true,
       festivalDataStatus,
       festivalSource: festivalYearInfo?.source || 'unavailable',
+      calculationEngine: 'Verified Mathura Baselines + Offline Panchang (@ishubhamx/panchangam-js)',
+      externalApiStatus: festivalsIntegration.isExternalSyncEnabled?.() ? festivalsIntegration.status() : 'DISABLED',
+      reviewRequiredCount,
       festivalCountForYear: festivalYearInfo?.count || 0,
       weatherStatus: weatherRes.status,
       weatherSource: weatherRes.source,

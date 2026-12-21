@@ -27,7 +27,11 @@ async function testPhase7() {
   // ── 1. CHECK: BUILD SUCCEEDS ─────────────────────────────────────────────
   console.log('\n[Phase 7 Test 1] Running Vite production build (npm run build)...');
   try {
-    const buildOutput = execSync('npm run build', { cwd: clientDir, encoding: 'utf-8' });
+    const buildOutput = execSync('npm run build', {
+      cwd: clientDir,
+      encoding: 'utf-8',
+      env: { ...process.env, NODE_ENV: 'production' }
+    });
     console.log('   Build output summary:', buildOutput.split('\n').filter(l => l.includes('built in') || l.includes('dist/')).join(' | '));
     if (fs.existsSync(distDir) && fs.existsSync(path.join(distDir, 'index.html'))) {
       console.log('✅ Vite production build succeeded: dist/index.html generated.');

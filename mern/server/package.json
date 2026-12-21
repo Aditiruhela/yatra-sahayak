@@ -2,6 +2,9 @@
   "name": "yatra-sahayak-server",
   "version": "2.0.0",
   "description": "Yatra Sahayak MERN + AI Backend",
+  "engines": {
+    "node": ">=20.19.0"
+  },
   "main": "src/index.js",
   "scripts": {
     "start": "node src/index.js",
@@ -14,6 +17,7 @@
   },
   "dependencies": {
     "@google/genai": "^3.6.1",
+    "@ishubhamx/panchangam-js": "^3.0.0",
     "bcryptjs": "^2.4.3",
     "cookie-parser": "^1.4.7",
     "cors": "^2.8.5",
@@ -22,7 +26,7 @@
     "express-rate-limit": "^8.7.4",
     "helmet": "^8.3.0",
     "jsonwebtoken": "^9.0.2",
-    "mongoose": "^8.9.5",
+    "mongoose": "^9.13.6",
     "pino": "^10.4.0",
     "pino-http": "^11.0.0",
     "zod": "^4.6.7"

@@ -55,6 +55,7 @@ export const API_ENDPOINTS = Object.freeze({
   FESTIVALS: '/festivals',
   FESTIVALS_SYNC: '/festivals/sync',
   FESTIVALS_DATE: '/festivals/date',
+  FESTIVALS_APPROVE: '/festivals/approve',
   OCCUPANCY_LIVE: '/occupancy/live',
   OCCUPANCY_STREAM: '/occupancy/stream',
   OCCUPANCY_MOVEMENTS: '/occupancy/movements',

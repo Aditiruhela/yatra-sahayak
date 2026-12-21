@@ -157,9 +157,41 @@ function createToken(user) {
 
 /**
  * Rate limiters:
- * - Interim login: 5 attempts/hour/IP+code
- * - OTP send: 10 attempts/hour/IP+phone
+ * - Uses Express `req.ip` resolved under `trust proxy: 1` behind Render TLS proxy.
+ * - Sets standard `Retry-After` headers cleanly on all 429 rejections.
  */
+function resolveRateLimitClientIp(req) {
+  return req.ip || req.socket?.remoteAddress || 'unknown';
+}
+
+function sendRateLimitResponse(req, res, fallbackSeconds, message) {
+  const resetTime = req.rateLimit?.resetTime;
+  const retrySec = resetTime
+    ? Math.max(1, Math.ceil((new Date(resetTime).getTime() - Date.now()) / 1000))
+    : fallbackSeconds;
+  res.setHeader('Retry-After', String(retrySec));
+  return res.status(429).json({
+    error: message,
+    retryAfterSeconds: retrySec
+  });
+}
+
+const loginIpLimiter = rateLimit({
+  windowMs: 15 * 60 * 1000,
+  max: 35,
+  skip: shouldSkipLimiter,
+  standardHeaders: true,
+  legacyHeaders: false,
+  validate: { keyGeneratorIpFallback: false },
+  keyGenerator: (req) => `login_ip:${resolveRateLimitClientIp(req)}`,
+  handler: (req, res) => sendRateLimitResponse(
+    req,
+    res,
+    900,
+    'Bahut zyada login prayas. Kripya kuch samay baad prayas karein.'
+  )
+});
+
 const interimLoginLimiter = rateLimit({
   windowMs: 60 * 60 * 1000, // 1 hour
   max: 5,
@@ -169,14 +201,14 @@ const interimLoginLimiter = rateLimit({
   validate: { keyGeneratorIpFallback: false },
   keyGenerator: (req) => {
     const rawCode = (req.body && req.body.familyCode) ? String(req.body.familyCode).toUpperCase().trim() : 'NOCODE';
-    const clientIp = req.ip || req.headers['x-forwarded-for'] || req.socket?.remoteAddress || 'unknown';
-    return `${clientIp}_${rawCode}`;
+    return `${resolveRateLimitClientIp(req)}_${rawCode}`;
   },
-  handler: (req, res) => {
-    return res.status(429).json({
-      error: 'Bahut zyada login prayas. Kripya 1 ghante baad prayas karein (Rate limit: 5 attempts/hour).'
-    });
-  }
+  handler: (req, res) => sendRateLimitResponse(
+    req,
+    res,
+    3600,
+    'Bahut zyada login prayas. Kripya 1 ghante baad prayas karein (Rate limit: 5 attempts/hour).'
+  )
 });
 
 const otpSendLimiter = rateLimit({
@@ -188,14 +220,14 @@ const otpSendLimiter = rateLimit({
   validate: { keyGeneratorIpFallback: false },
   keyGenerator: (req) => {
     const phone = (req.body && req.body.phone) ? String(req.body.phone).trim() : 'NOPHONE';
-    const clientIp = req.ip || req.headers['x-forwarded-for'] || req.socket?.remoteAddress || 'unknown';
-    return `${clientIp}_${phone}`;
+    return `${resolveRateLimitClientIp(req)}_${phone}`;
   },
-  handler: (req, res) => {
-    return res.status(429).json({
-      error: 'Bahut zyada OTP anurodh. Kripya baad mein prayas karein.'
-    });
-  }
+  handler: (req, res) => sendRateLimitResponse(
+    req,
+    res,
+    3600,
+    'Bahut zyada OTP anurodh. Kripya baad mein prayas karein.'
+  )
 });
 
 const emailOtpSendIpLimiter = rateLimit({
@@ -205,15 +237,13 @@ const emailOtpSendIpLimiter = rateLimit({
   standardHeaders: true,
   legacyHeaders: false,
   validate: { keyGeneratorIpFallback: false },
-  keyGenerator: (req) => {
-    const clientIp = req.ip || req.headers['x-forwarded-for'] || req.socket?.remoteAddress || 'unknown';
-    return `email_ip:${clientIp}`;
-  },
-  handler: (req, res) => {
-    return res.status(429).json({
-      error: 'Bahut zyada email verification anurodh. Kripya kuch samay baad prayas karein.'
-    });
-  }
+  keyGenerator: (req) => `email_ip:${resolveRateLimitClientIp(req)}`,
+  handler: (req, res) => sendRateLimitResponse(
+    req,
+    res,
+    3600,
+    'Bahut zyada email verification anurodh. Kripya kuch samay baad prayas karein.'
+  )
 });
 
 const emailOtpSendIdentifierLimiter = rateLimit({
@@ -225,14 +255,14 @@ const emailOtpSendIdentifierLimiter = rateLimit({
   validate: { keyGeneratorIpFallback: false },
   keyGenerator: (req) => {
     const rawEmail = (req.body && req.body.email) ? String(req.body.email).toLowerCase().trim() : 'NOEMAIL';
-    const clientIp = req.ip || req.headers['x-forwarded-for'] || req.socket?.remoteAddress || 'unknown';
-    return `email_id:${clientIp}_${rawEmail}`;
+    return `email_id:${resolveRateLimitClientIp(req)}_${rawEmail}`;
   },
-  handler: (req, res) => {
-    return res.status(429).json({
-      error: 'Is email ke liye bahut saare OTP bheje ja chuke hain. Kripya 1 ghante baad prayas karein.'
-    });
-  }
+  handler: (req, res) => sendRateLimitResponse(
+    req,
+    res,
+    3600,
+    'Is email ke liye bahut saare OTP bheje ja chuke hain. Kripya 1 ghante baad prayas karein.'
+  )
 });
 
 const otpVerifyIpLimiter = rateLimit({
@@ -242,15 +272,13 @@ const otpVerifyIpLimiter = rateLimit({
   standardHeaders: true,
   legacyHeaders: false,
   validate: { keyGeneratorIpFallback: false },
-  keyGenerator: (req) => {
-    const clientIp = req.ip || req.headers['x-forwarded-for'] || req.socket?.remoteAddress || 'unknown';
-    return `otp_verify:${clientIp}`;
-  },
-  handler: (req, res) => {
-    return res.status(429).json({
-      error: 'Bahut zyada verification prayas. Kripya kuch minute baad prayas karein.'
-    });
-  }
+  keyGenerator: (req) => `otp_verify:${resolveRateLimitClientIp(req)}`,
+  handler: (req, res) => sendRateLimitResponse(
+    req,
+    res,
+    900,
+    'Bahut zyada verification prayas. Kripya kuch minute baad prayas karein.'
+  )
 });
 
 /**
@@ -1735,15 +1763,13 @@ const visitorVerifyIpLimiter = rateLimit({
   standardHeaders: true,
   legacyHeaders: false,
   validate: { keyGeneratorIpFallback: false },
-  keyGenerator: (req) => {
-    const clientIp = req.ip || req.headers['x-forwarded-for'] || req.socket?.remoteAddress || 'unknown';
-    return `visitor_verify:${clientIp}`;
-  },
-  handler: (req, res) => {
-    return res.status(429).json({
-      error: 'Too many verification attempts. Please wait 15 minutes before trying again.'
-    });
-  }
+  keyGenerator: (req) => `visitor_verify:${resolveRateLimitClientIp(req)}`,
+  handler: (req, res) => sendRateLimitResponse(
+    req,
+    res,
+    900,
+    'Too many verification attempts. Please wait 15 minutes before trying again.'
+  )
 });
 
 /**
@@ -2264,6 +2290,7 @@ module.exports = {
   sendLinkEmailOtp,
   linkEmailToAccount,
   interimLogin,
+  loginIpLimiter,
   interimLoginLimiter,
   otpSendLimiter,
   emailOtpSendIpLimiter,

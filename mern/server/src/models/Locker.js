@@ -84,14 +84,13 @@ const LockerSchema = new mongoose.Schema({
 
 LockerSchema.index({ status: 1, sizeCategory: 1, counterLocation: 1 });
 
-LockerSchema.pre('save', function(next) {
+LockerSchema.pre('save', async function() {
   this.updatedAt = new Date();
   if (this.status !== 'occupied') {
     this.activeDepositId = undefined;
     this.assignedFamilyCode = null;
     this.assignedBookingId = null;
   }
-  next();
 });
 
 module.exports = mongoose.model('Locker', LockerSchema);

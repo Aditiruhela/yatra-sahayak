@@ -111,6 +111,24 @@ function createRequestIdempotencyKey() {
   return `req-${Date.now()}-${Math.random().toString(36).slice(2, 10)}`;
 }
 
+function parseRetryAfterMs(headerValue, data) {
+  if (headerValue) {
+    const trimmed = String(headerValue).trim();
+    const asSeconds = Number(trimmed);
+    if (Number.isFinite(asSeconds) && asSeconds >= 0) {
+      return Math.round(asSeconds * 1000);
+    }
+    const parsedDate = Date.parse(trimmed);
+    if (Number.isFinite(parsedDate)) {
+      return Math.max(0, parsedDate - Date.now());
+    }
+  }
+  if (data && Number.isFinite(Number(data.retryAfterSeconds)) && Number(data.retryAfterSeconds) >= 0) {
+    return Math.round(Number(data.retryAfterSeconds) * 1000);
+  }
+  return null;
+}
+
 async function performSingleFlightRefresh() {
   if (!refreshInFlightPromise) {
     refreshInFlightPromise = (async () => {
@@ -166,6 +184,7 @@ export async function apiRequest(endpoint, options = {}) {
   const {
     skipAuthRefresh = false,
     _retry = false,
+    _rateLimitRetry = false,
     token: explicitToken,
     ...restOptions
   } = options;
@@ -207,6 +226,35 @@ export async function apiRequest(endpoint, options = {}) {
   });
 
   const data = await response.json().catch(() => ({}));
+
+  if (response.status === 429) {
+    const retryAfterMs = parseRetryAfterMs(response.headers?.get?.('Retry-After'), data);
+    const retryAfterSeconds = retryAfterMs != null ? Math.ceil(retryAfterMs / 1000) : null;
+    const isSafeRead = ['GET', 'HEAD'].includes(method);
+    const canRetryBounded429 =
+      isSafeRead &&
+      !_rateLimitRetry &&
+      !isAuthInitiationOrPublicEndpoint(endpoint) &&
+      retryAfterMs != null &&
+      retryAfterMs > 0 &&
+      retryAfterMs <= 2500;
+
+    if (canRetryBounded429) {
+      await new Promise(resolve => setTimeout(resolve, retryAfterMs));
+      return apiRequest(endpoint, {
+        ...options,
+        _rateLimitRetry: true
+      });
+    }
+
+    const rateMsg = data.error || data.message || `Too many requests. Please try again${retryAfterSeconds ? ` after ${retryAfterSeconds}s` : ' shortly'}.`;
+    const rateErr = new Error(rateMsg);
+    rateErr.status = 429;
+    rateErr.rateLimited = true;
+    rateErr.retryAfterSeconds = retryAfterSeconds;
+    rateErr.data = data;
+    throw rateErr;
+  }
 
   if (response.status === 401) {
     const canAutoRefresh =

@@ -24,6 +24,7 @@ export default function AdminInsightsPage() {
   const [bookingsData, setBookingsData] = useState(null);
   const [integrationsData, setIntegrationsData] = useState(null);
   const [festivalYear, setFestivalYear] = useState(() => new Date().getFullYear());
+  const [festivalYearMeta, setFestivalYearMeta] = useState(null);
   const [festivalList, setFestivalList] = useState([]);
   const [newFestDate, setNewFestDate] = useState('');
   const [newFestName, setNewFestName] = useState('');
@@ -41,8 +42,10 @@ export default function AdminInsightsPage() {
     try {
       const data = await insightsService.getFestivals(yr);
       setFestivalList(data?.festivals || []);
+      setFestivalYearMeta(data || null);
     } catch {
       setFestivalList([]);
+      setFestivalYearMeta(null);
     }
   }, []);
 
@@ -109,15 +112,34 @@ export default function AdminInsightsPage() {
     try {
       const res = await insightsService.syncFestivals(festivalYear);
       if (res.success) {
-        setSyncMessage(`Synced ${res.count || 0} festival dates for ${festivalYear}.`);
+        const statusLabel = res.status ? ` [${res.status}]` : '';
+        setSyncMessage(`Prepared ${res.count || 0} festival dates for ${festivalYear}${statusLabel}.`);
       } else {
-        setSyncMessage(`Sync fallback (${res.errorType || res.status}): ${res.error || 'Preserved existing stored dates.'}`);
+        setSyncMessage(`Sync notice (${res.errorType || res.status || 'UNAVAILABLE'}): ${res.error || 'Preserved existing stored dates.'}`);
       }
       await Promise.all([loadAllInsights(selectedDate), loadFestivalYear(festivalYear)]);
     } catch (err) {
       setSyncMessage(`Sync error: ${err.message}`);
     } finally {
       setSyncingFestivals(false);
+    }
+  };
+
+  const handleApproveFestival = async ({ date = null, approveAll = false }) => {
+    setSavingFestival(true);
+    setSyncMessage('');
+    try {
+      await insightsService.approveFestivalDate({ date, year: festivalYear, approveAll });
+      setSyncMessage(
+        approveAll
+          ? `Approved all calculated festival dates for ${festivalYear}.`
+          : `Approved calculated festival date ${date}.`
+      );
+      await Promise.all([loadFestivalYear(festivalYear), loadAllInsights(selectedDate)]);
+    } catch (err) {
+      setSyncMessage(`Approval error: ${err.message}`);
+    } finally {
+      setSavingFestival(false);
     }
   };
 
@@ -196,6 +218,19 @@ export default function AdminInsightsPage() {
   const weatherHealth = integrationsData?.weather;
   const smsHealth = integrationsData?.sms;
   const emailHealth = integrationsData?.email;
+  const pendingReviewList = festivalList.filter(item => item.needsReview && item.source !== 'admin');
+
+  const getStatusColor = (st) => {
+    if (st === 'LIVE' || st === 'LIVE API' || st === 'OFFLINE VERIFIED') return 'var(--green)';
+    if (st === 'UNAVAILABLE' || st === 'ERROR') return 'var(--red, #b91c1c)';
+    return 'var(--amber)';
+  };
+
+  const getStatusBadgeTone = (st) => {
+    if (st === 'LIVE' || st === 'LIVE API' || st === 'OFFLINE VERIFIED') return 'green';
+    if (st === 'UNAVAILABLE') return 'red';
+    return 'yellow';
+  };
 
   return (
     <PageContainer
@@ -256,7 +291,7 @@ export default function AdminInsightsPage() {
               <div className="insight-stat-grid">
                 {[
                   ['Weather API', weatherHealth?.status],
-                  ['Festivals API', festHealth?.status],
+                  ['Festivals Calendar', festHealth?.status],
                   ['Mobile SMS (Phone.Email)', smsHealth?.status],
                   ['Email OTP (Brevo)', emailHealth?.status],
                   ['AI Assistant', integrationsData.assistant?.status],
@@ -264,7 +299,7 @@ export default function AdminInsightsPage() {
                 ].map(([name, status]) => (
                   <div key={name} className="insight-stat-tile">
                     <div style={{ fontSize: '0.78rem', color: 'var(--ink-soft)' }}>{name}</div>
-                    <div style={{ fontWeight: 700, marginTop: '2px', color: status === 'LIVE' ? 'var(--green)' : 'var(--amber)' }}>
+                    <div style={{ fontWeight: 700, marginTop: '2px', color: getStatusColor(status) }}>
                       {status || 'UNKNOWN'}
                     </div>
                   </div>
@@ -273,16 +308,28 @@ export default function AdminInsightsPage() {
 
               <div style={{ fontSize: '0.82rem', color: 'var(--ink-soft)', borderTop: '1px solid var(--border)', paddingTop: '10px', lineHeight: 1.55 }}>
                 <div>
-                  <strong>Festival Sync:</strong> Years: {(festHealth?.availableYears || []).join(', ') || 'None'} ·
+                  <strong>Festival Years:</strong> {(festHealth?.availableYears || []).join(', ') || 'None'} ·
                   Total Dates: <strong>{festHealth?.totalFestivalDates ?? festHealth?.festivalCount ?? 0}</strong>
+                  {typeof festHealth?.verifiedCount === 'number' && (
+                    <span> · Verified: {festHealth.verifiedCount} · Calculated: {festHealth.calculatedCount || 0}</span>
+                  )}
+                  {(festHealth?.reviewRequiredCount || 0) > 0 && (
+                    <span style={{ color: 'var(--amber)', fontWeight: 600 }}> · Review Needed: {festHealth.reviewRequiredCount}</span>
+                  )}
                 </div>
+                {festHealth?.calculationSource && (
+                  <div>
+                    <strong>Calculation Source:</strong> {festHealth.calculationSource} ·{' '}
+                    <strong>External API:</strong> {festHealth.externalApiStatus || 'DISABLED'}
+                  </div>
+                )}
                 <div>
-                  <strong>Last Festival Sync:</strong> {formatTimestamp(festHealth?.lastSuccessAt)} ·
+                  <strong>Last Festival Update:</strong> {formatTimestamp(festHealth?.lastSuccessAt)} ·
                   <strong> Next Refresh:</strong> {formatTimestamp(festHealth?.nextScheduledRefresh)}
                 </div>
                 {festHealth?.errorType && festHealth.errorType !== 'NONE' && (
                   <div style={{ color: 'var(--amber)' }}>
-                    <strong>Festival Error Status:</strong> {festHealth.errorType}
+                    <strong>External API Warning:</strong> {festHealth.errorType}
                     {festHealth.errorMessage ? ` (${festHealth.errorMessage})` : ''}
                   </div>
                 )}
@@ -318,21 +365,61 @@ export default function AdminInsightsPage() {
 
         <section className="panel">
           <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', flexWrap: 'wrap', gap: '8px', marginBottom: '10px' }}>
-            <h2 style={{ margin: 0, fontSize: '1.15rem' }}>Festival Calendar Manager</h2>
+            <div style={{ display: 'flex', alignItems: 'center', gap: '8px', flexWrap: 'wrap' }}>
+              <h2 style={{ margin: 0, fontSize: '1.15rem' }}>Festival Calendar Manager</h2>
+              {festivalYearMeta?.status && (
+                <StatusBadge
+                  tone={getStatusBadgeTone(festivalYearMeta.status)}
+                  label={festivalYearMeta.status}
+                />
+              )}
+            </div>
             <select
               aria-label="Festival year"
               value={festivalYear}
               onChange={e => setFestivalYear(Number(e.target.value))}
               style={{ padding: '5px 10px', width: 'auto' }}
             >
-              {[2026, 2027, 2028, 2029].map(yr => (
+              {Array.from({ length: 10 }, (_, idx) => 2026 + idx).map(yr => (
                 <option key={yr} value={yr}>{yr}</option>
               ))}
             </select>
           </div>
-          <p style={{ fontSize: '0.84rem', color: 'var(--ink-soft)', margin: '0 0 12px' }}>
+          <p style={{ fontSize: '0.84rem', color: 'var(--ink-soft)', margin: '0 0 10px' }}>
             Sync or configure festival dates for {festivalYear}. Admin entries survive future external syncs; extended 2 AM hours & special capacities are configured separately.
+            {festivalYearMeta?.source ? ` Source: ${festivalYearMeta.source}.` : ''}
           </p>
+
+          {pendingReviewList.length > 0 && (
+            <div
+              style={{
+                marginBottom: '12px',
+                padding: '8px 12px',
+                borderRadius: 'var(--radius-sm)',
+                background: 'var(--amber-bg, #fef3c7)',
+                border: '1px solid var(--border)',
+                fontSize: '0.8rem',
+                display: 'flex',
+                justifyContent: 'space-between',
+                alignItems: 'center',
+                gap: '8px',
+                flexWrap: 'wrap'
+              }}
+            >
+              <span>
+                <strong>Review Required ({pendingReviewList.length}):</strong> Boundary / Adhik Maas / Purnima-overlap calculations awaiting Admin confirmation.
+              </span>
+              <button
+                type="button"
+                className="btn-secondary"
+                style={{ padding: '4px 10px', fontSize: '0.76rem' }}
+                disabled={savingFestival}
+                onClick={() => handleApproveFestival({ approveAll: true })}
+              >
+                Approve All Pending ({festivalYear})
+              </button>
+            </div>
+          )}
 
           <div style={{ display: 'flex', gap: '8px', flexWrap: 'wrap', marginBottom: '12px' }}>
             <button type="button" className="btn-secondary" disabled={syncingFestivals} onClick={handleSyncFestivals}>
@@ -424,15 +511,47 @@ export default function AdminInsightsPage() {
                   }}
                 >
                   <span>
-                    <strong>{item.date}</strong> — {item.name}{' '}
+                    <strong>{item.date}</strong> —{' '}
+                    {Array.isArray(item.festivalNames) && item.festivalNames.length > 1
+                      ? item.festivalNames.join(' / ')
+                      : item.name}{' '}
                     <span style={{ color: 'var(--ink-soft)', fontSize: '0.75rem' }}>
                       [{item.crowdImpact || 'observance'}
                       {item.extendedHours ? ' · 7AM-2AM' : ''}
-                      {item.slotCapacity ? ` · ${item.slotCapacity}/hr` : ''}
-                      {item.source === 'admin' ? ' · Admin' : ''}]
+                      {!item.extendedHours && item.suggestedExtendedHours ? ' · Rec: 7AM-2AM (Needs Approval)' : ''}
+                      {item.slotCapacity ? ` · ${item.slotCapacity}/hr` : (item.suggestedSlotCapacity ? ` · Rec: ${item.suggestedSlotCapacity}/hr` : '')}
+                      {item.source === 'admin'
+                        ? ' · Admin Approved'
+                        : item.source === 'calculated'
+                          ? ' · Calculated'
+                          : item.source === 'verified_regional'
+                            ? ' · Verified Regional'
+                            : item.source === 'verified_baseline'
+                              ? ' · Verified'
+                              : ''}
+                      ]
                     </span>
+                    {item.needsReview && item.source !== 'admin' && (
+                      <span
+                        title={item.reviewReason || 'Boundary calculation flagged for Admin review'}
+                        style={{ color: 'var(--amber)', fontSize: '0.74rem', marginLeft: '6px', fontWeight: 600 }}
+                      >
+                        (Review Required{item.reviewReason ? `: ${item.reviewReason}` : ''})
+                      </span>
+                    )}
                   </span>
                   <span style={{ display: 'flex', gap: '6px' }}>
+                    {item.needsReview && item.source !== 'admin' && (
+                      <button
+                        type="button"
+                        className="btn-secondary"
+                        style={{ padding: '2px 8px', fontSize: '0.75rem', borderColor: 'var(--amber)' }}
+                        disabled={savingFestival}
+                        onClick={() => handleApproveFestival({ date: item.date })}
+                      >
+                        Approve
+                      </button>
+                    )}
                     <button
                       type="button"
                       className="btn-secondary"

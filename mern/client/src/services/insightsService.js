@@ -53,5 +53,12 @@ export const insightsService = {
       method: 'DELETE',
       body: JSON.stringify({ date, year })
     });
+  },
+
+  approveFestivalDate({ date, year, approveAll = false }) {
+    return apiRequest(API_ENDPOINTS.FESTIVALS_APPROVE, {
+      method: 'POST',
+      body: JSON.stringify({ date, year, approveAll })
+    });
   }
 };
