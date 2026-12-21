@@ -190,3 +190,51 @@ export function CloseIcon({ size = 18 }) {
     </svg>
   );
 }
+
+export function PhoneDeviceIcon({ size = 16 }) {
+  return (
+    <svg width={size} height={size} viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="1.9" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true">
+      <rect x="6.5" y="2.5" width="11" height="19" rx="2.2" />
+      <path d="M10.5 18.2h3" />
+    </svg>
+  );
+}
+
+export function BackpackIcon({ size = 16 }) {
+  return (
+    <svg width={size} height={size} viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="1.9" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true">
+      <path d="M9 6.5V5a3 3 0 0 1 6 0v1.5" />
+      <rect x="5" y="6.5" width="14" height="14.5" rx="4" />
+      <path d="M8.5 13.5h7v4.5h-7z" />
+    </svg>
+  );
+}
+
+export function LuggageIcon({ size = 16 }) {
+  return (
+    <svg width={size} height={size} viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="1.9" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true">
+      <path d="M9 7V5a2 2 0 0 1 2-2h2a2 2 0 0 1 2 2v2" />
+      <rect x="4" y="7" width="16" height="13" rx="2.5" />
+      <path d="M9 7v13M15 7v13" />
+    </svg>
+  );
+}
+
+export function SuitcaseIcon({ size = 16 }) {
+  return (
+    <svg width={size} height={size} viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="1.9" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true">
+      <path d="M9 6V3.5h6V6" />
+      <rect x="5" y="6" width="14" height="13.5" rx="2" />
+      <path d="M8 19.5V21M16 19.5V21M5 11.5h14" />
+    </svg>
+  );
+}
+
+export function LockerIcon({ size = 18 }) {
+  return (
+    <svg width={size} height={size} viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="1.8" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true">
+      <rect x="3.5" y="3.5" width="17" height="17" rx="2" />
+      <path d="M12 3.5v17M7.5 8h1.5M15.5 8h1.5M7.5 13v2M15.5 13v2" />
+    </svg>
+  );
+}

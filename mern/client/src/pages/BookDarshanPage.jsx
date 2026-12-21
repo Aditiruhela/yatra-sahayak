@@ -2,6 +2,7 @@ import React, { useState, useEffect, useRef, useCallback } from 'react';
 import QRCode from 'qrcode';
 import { ROUTES, VALIDATION_RULES } from '../constants/appConfig';
 import { bookingService } from '../services/bookingService';
+import { cloakroomService } from '../services/cloakroomService';
 import {
   validateBookingStep1,
   validateBookingStep2,
@@ -43,7 +44,16 @@ export default function BookDarshanPage({ authUser, onNavigate, onLoginClick, in
   );
   const [accessPin, setAccessPin] = useState('');
   const [memberCount, setMemberCount] = useState(1);
-  const [members, setMembers] = useState(() => [{ name: authUser?.name || '', hasPhone: true }]);
+  const [members, setMembers] = useState(() => [{
+    name: authUser?.name || '',
+    hasPhone: true,
+    phoneCount: 1,
+    backpackCount: 0,
+    otherLuggageCount: 0,
+    suitcaseCount: 0
+  }]);
+  const [storagePolicy, setStoragePolicy] = useState(null);
+  const [storageTermsAccepted, setStorageTermsAccepted] = useState(true);
 
   const [submitting, setSubmitting] = useState(false);
   const [downloadingPass, setDownloadingPass] = useState(false);
@@ -51,6 +61,14 @@ export default function BookDarshanPage({ authUser, onNavigate, onLoginClick, in
   const [fieldErrors, setFieldErrors] = useState({});
   const [confirmedBooking, setConfirmedBooking] = useState(null);
   const [idempotencyKey, setIdempotencyKey] = useState(createIdempotencyKey);
+
+  useEffect(() => {
+    cloakroomService.getPublicPolicy()
+      .then(res => {
+        if (res?.policy) setStoragePolicy(res.policy);
+      })
+      .catch(() => {});
+  }, []);
 
   // Autofill verified account details cleanly without overwriting user edits
   useEffect(() => {
@@ -216,7 +234,16 @@ export default function BookDarshanPage({ authUser, onNavigate, onLoginClick, in
   const syncMemberRows = (count) => {
     setMemberCount(count);
     setMembers(prev =>
-      Array.from({ length: count }, (_, idx) => prev[idx] || { name: '', hasPhone: idx === 0 })
+      Array.from({ length: count }, (_, idx) =>
+        prev[idx] || {
+          name: '',
+          hasPhone: idx === 0,
+          phoneCount: idx === 0 ? 1 : 0,
+          backpackCount: 0,
+          otherLuggageCount: 0,
+          suitcaseCount: 0
+        }
+      )
     );
   };
 
@@ -239,13 +266,46 @@ export default function BookDarshanPage({ authUser, onNavigate, onLoginClick, in
   };
 
   const handleMemberChange = (index, field, value) => {
-    setMembers(prev => prev.map((m, idx) => (idx === index ? { ...m, [field]: value } : m)));
+    setMembers(prev =>
+      prev.map((m, idx) => {
+        if (idx !== index) return m;
+        if (field === '__clearItems') {
+          return {
+            ...m,
+            hasPhone: false,
+            phoneCount: 0,
+            backpackCount: 0,
+            otherLuggageCount: 0,
+            suitcaseCount: 0
+          };
+        }
+        if (field === 'hasPhone') {
+          const checked = Boolean(value);
+          return {
+            ...m,
+            hasPhone: checked,
+            phoneCount: checked ? Math.max(1, Number(m.phoneCount || 0)) : 0
+          };
+        }
+        return { ...m, [field]: value };
+      })
+    );
   };
 
   const handleAddMember = () => {
     if (members.length >= VALIDATION_RULES.MAX_MEMBERS) return;
     setMembers(prev => {
-      const next = [...prev, { name: '', hasPhone: false }];
+      const next = [
+        ...prev,
+        {
+          name: '',
+          hasPhone: false,
+          phoneCount: 0,
+          backpackCount: 0,
+          otherLuggageCount: 0,
+          suitcaseCount: 0
+        }
+      ];
       setMemberCount(next.length);
       return next;
     });
@@ -290,6 +350,11 @@ export default function BookDarshanPage({ authUser, onNavigate, onLoginClick, in
       return;
     }
 
+    if (!storageTermsAccepted) {
+      setErrorMessage('Please acknowledge the cloakroom storage terms & item estimate notice before confirming.');
+      return;
+    }
+
     submittingRef.current = true;
     setSubmitting(true);
     try {
@@ -300,7 +365,15 @@ export default function BookDarshanPage({ authUser, onNavigate, onLoginClick, in
         ...(trimmedPin ? { accessPin: trimmedPin } : {}),
         visitDate: selectedDate,
         slotId: selectedSlot.slotId,
-        members: members.map(m => ({ name: m.name.trim(), hasPhone: Boolean(m.hasPhone) })),
+        members: members.map(m => ({
+          name: m.name.trim(),
+          hasPhone: Boolean(m.hasPhone),
+          phoneCount: Boolean(m.hasPhone) ? Number(m.phoneCount ?? 1) : 0,
+          backpackCount: Number(m.backpackCount || 0),
+          otherLuggageCount: Number(m.otherLuggageCount || 0),
+          suitcaseCount: Number(m.suitcaseCount || 0)
+        })),
+        storageTermsAccepted: Boolean(storageTermsAccepted),
         idempotencyKey
       };
 
@@ -517,6 +590,9 @@ export default function BookDarshanPage({ authUser, onNavigate, onLoginClick, in
               familyName={familyName}
               leadPhone={leadPhone}
               members={members}
+              storagePolicy={storagePolicy}
+              storageTermsAccepted={storageTermsAccepted}
+              onToggleStorageTerms={setStorageTermsAccepted}
               onEditDateSlot={() => {
                 setErrorMessage('');
                 setWizardStep(1);

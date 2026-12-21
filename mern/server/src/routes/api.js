@@ -92,6 +92,31 @@ const {
   reconcileSlotBookings
 } = require('../controllers/adminController');
 const { handleChat } = require('../controllers/assistantController');
+const {
+  getPublicStoragePolicy,
+  lookupBookingForCloakroom,
+  createDeposit,
+  listLockers,
+  listDeposits,
+  getDepositById,
+  getMyDeposits,
+  regenerateReceipt,
+  pauseCollectionQueue,
+  grantOperationalExtension,
+  applyWaiver,
+  recordSimulatedPayment,
+  collectDepositItems,
+  getAdminPolicy,
+  updateAdminPolicy,
+  createAdminLockers,
+  updateAdminLocker,
+  getAdminCloakroomAnalytics
+} = require('../controllers/cloakroomController');
+const {
+  getPublicLiveOccupancy,
+  streamLiveOccupancy,
+  getGateMovements
+} = require('../controllers/occupancyController');
 
 // ── Health Check ────────────────────────────────────────────────────────────
 router.get('/health', (req, res) =>
@@ -334,6 +359,32 @@ router.get('/crowd/forecast', getCrowdForecast);
 
 // ── Internal Festival Sync Pinger (Protected by secret header) ───────────────
 router.post('/internal/festival-sync', internalFestivalSync);
+
+// ── Smart Cloakroom & Real-Time Occupancy Routes ────────────────────────────
+router.get('/occupancy/live', getPublicLiveOccupancy);
+router.get('/occupancy/stream', streamLiveOccupancy);
+router.get('/occupancy/movements', requireAuth(['staff', 'admin']), getGateMovements);
+
+router.get('/cloakroom/policy/public', getPublicStoragePolicy);
+router.get('/cloakroom/my-deposits', requireAuth(['pilgrim', 'visitor', 'staff', 'admin'], { allowBookingScope: true }), getMyDeposits);
+router.post('/cloakroom/lookup-booking', requireAuth(['staff', 'admin']), lookupBookingForCloakroom);
+router.get('/cloakroom/lockers', requireAuth(['staff', 'admin']), listLockers);
+router.get('/cloakroom/deposits', requireAuth(['staff', 'admin']), listDeposits);
+router.post('/cloakroom/deposits', requireAuth(['staff', 'admin']), createDeposit);
+router.get('/cloakroom/deposits/:depositId', requireAuth(['pilgrim', 'visitor', 'staff', 'admin'], { allowBookingScope: true }), getDepositById);
+router.get('/cloakroom/deposits/:depositId/receipt', requireAuth(['pilgrim', 'visitor', 'staff', 'admin'], { allowBookingScope: true }), getDepositById);
+router.post('/cloakroom/deposits/:depositId/regenerate-receipt', requireAuth(['staff', 'admin']), regenerateReceipt);
+router.post('/cloakroom/deposits/:depositId/pause-queue', requireAuth(['staff', 'admin']), pauseCollectionQueue);
+router.post('/cloakroom/deposits/:depositId/extend', requireAuth(['staff', 'admin']), grantOperationalExtension);
+router.post('/cloakroom/deposits/:depositId/waive', requireAuth(['staff', 'admin']), applyWaiver);
+router.post('/cloakroom/deposits/:depositId/pay-simulated', requireAuth(['staff', 'admin']), recordSimulatedPayment);
+router.post('/cloakroom/deposits/:depositId/collect', requireAuth(['staff', 'admin']), collectDepositItems);
+
+router.get('/admin/cloakroom/policy', requireAuth(['admin']), getAdminPolicy);
+router.put('/admin/cloakroom/policy', requireAuth(['admin']), updateAdminPolicy);
+router.post('/admin/cloakroom/lockers', requireAuth(['admin']), createAdminLockers);
+router.patch('/admin/cloakroom/lockers/:lockerId', requireAuth(['admin']), updateAdminLocker);
+router.get('/admin/cloakroom/analytics', requireAuth(['admin']), getAdminCloakroomAnalytics);
 
 // ── AI Assistant (public, rate-limited, grounded tools) ───────────────────────
 router.post('/chat', chatLimiter, handleChat);

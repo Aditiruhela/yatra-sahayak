@@ -2,6 +2,7 @@ import React, { useState, useEffect, useCallback } from 'react';
 import { ROUTES, VALIDATION_RULES } from '../constants/appConfig';
 import { authService } from '../services/authService';
 import { bookingService } from '../services/bookingService';
+import { cloakroomService } from '../services/cloakroomService';
 import { validateAccessPin, validateFamilyCode, validatePhone } from '../utils/validation';
 import { getTodayLocalIso, sanitizeDigits } from '../utils/formatters';
 import { downloadDarshanPassPng } from '../utils/qrDownload';
@@ -11,6 +12,7 @@ import FormField from '../components/common/FormField';
 import StatusBadge from '../components/common/StatusBadge';
 import BookingCard from '../components/booking/BookingCard';
 import QrModal from '../components/booking/QrModal';
+import CloakroomReceiptModal from '../components/cloakroom/CloakroomReceiptModal';
 import AuthStatusBanner from '../components/common/AuthStatusBanner';
 import Loader from '../components/common/Loader';
 
@@ -19,8 +21,9 @@ export default function MyBookingsPage({ authUser, onNavigate, onLoginClick }) {
   const mb = copy.myBookings || {};
   const isAuthenticated = Boolean(authUser && authUser.token);
 
-  // Authenticated account bookings state
+  // Authenticated account bookings & cloakroom deposits state
   const [accountBookings, setAccountBookings] = useState(null);
+  const [myDeposits, setMyDeposits] = useState([]);
   const [accountLoading, setAccountLoading] = useState(false);
 
   // Legacy / PIN booking recovery ("Find an existing booking")
@@ -45,6 +48,7 @@ export default function MyBookingsPage({ authUser, onNavigate, onLoginClick }) {
   const [error, setError] = useState('');
   const [actionMessage, setActionMessage] = useState('');
   const [qrModalData, setQrModalData] = useState(null);
+  const [cloakroomReceipt, setCloakroomReceipt] = useState(null);
 
   const todayStr = getTodayLocalIso();
 
@@ -53,8 +57,12 @@ export default function MyBookingsPage({ authUser, onNavigate, onLoginClick }) {
     setAccountLoading(true);
     setError('');
     try {
-      const data = await bookingService.getAccountBookings();
+      const [data, depRes] = await Promise.all([
+        bookingService.getAccountBookings(),
+        cloakroomService.getMyDeposits().catch(() => ({ deposits: [] }))
+      ]);
       setAccountBookings(data);
+      setMyDeposits(depRes?.deposits || []);
     } catch (err) {
       setAccountBookings(null);
       if (err.status === 401) {
@@ -153,10 +161,14 @@ export default function MyBookingsPage({ authUser, onNavigate, onLoginClick }) {
       const loaded = await Promise.all(
         matches.map(async m => {
           const scopedToken = m.bookingAccessToken || verified.bookingAccessToken || verified.token;
-          const details = await bookingService.getBooking(m.familyCode, scopedToken);
+          const [details, depRes] = await Promise.all([
+            bookingService.getBooking(m.familyCode, scopedToken),
+            cloakroomService.getMyDeposits(scopedToken).catch(() => ({ deposits: [] }))
+          ]);
           return {
             ...details,
-            scopedToken
+            scopedToken,
+            cloakroomDeposits: depRes?.deposits || []
           };
         })
       );
@@ -632,11 +644,66 @@ export default function MyBookingsPage({ authUser, onNavigate, onLoginClick }) {
                 );
               })
             )}
+
+            {Array.isArray(rec.cloakroomDeposits) && rec.cloakroomDeposits.length > 0 && (
+              <div style={{ marginTop: '12px' }}>
+                <h4 style={{ margin: '0 0 8px', color: 'var(--navy-900)' }}>Cloakroom Storage Receipts</h4>
+                {rec.cloakroomDeposits.map(dep => (
+                  <div key={dep.depositId} className="bookingCard">
+                    <div>
+                      <strong>{dep.depositId}</strong> · Lockers: {(dep.assignedLockers || []).map(l => l.lockerNumber).join(', ')}
+                      <div style={{ fontSize: '0.82rem', color: 'var(--ink-soft)' }}>
+                        Pending Items: {dep.billing?.totalPendingQty ?? 0}/{dep.billing?.totalDepositedQty ?? 0} ·{' '}
+                        Balance Due (Demo): INR {((dep.billing?.finalPayablePaise || 0) / 100).toFixed(2)}
+                      </div>
+                    </div>
+                    <button
+                      type="button"
+                      className="btn-secondary"
+                      onClick={async () => {
+                        const r = await cloakroomService.getDepositReceipt(dep.depositId, rec.scopedToken);
+                        setCloakroomReceipt(r.receipt);
+                      }}
+                    >
+                      View Cloakroom Receipt
+                    </button>
+                  </div>
+                ))}
+              </div>
+            )}
           </section>
         );
       })}
 
+      {isAuthenticated && myDeposits.length > 0 && (
+        <section className="panel" style={{ marginBottom: '24px' }}>
+          <h2 style={{ margin: '0 0 10px', fontSize: '1.12rem' }}>My Cloakroom Deposits & Overstay Status</h2>
+          {myDeposits.map(dep => (
+            <div key={dep.depositId} className="bookingCard">
+              <div>
+                <strong>{dep.depositId}</strong> · {dep.familyCode} · Lockers: {(dep.assignedLockers || []).map(l => l.lockerNumber).join(', ')}
+                <div style={{ fontSize: '0.82rem', color: 'var(--ink-soft)' }}>
+                  Status: {dep.status.toUpperCase()} · Pending: {dep.billing?.totalPendingQty ?? 0}/{dep.billing?.totalDepositedQty ?? 0} ·{' '}
+                  Due (Demo): INR {((dep.billing?.finalPayablePaise || 0) / 100).toFixed(2)}
+                </div>
+              </div>
+              <button
+                type="button"
+                className="btn-secondary"
+                onClick={async () => {
+                  const r = await cloakroomService.getDepositReceipt(dep.depositId);
+                  setCloakroomReceipt(r.receipt);
+                }}
+              >
+                View Receipt
+              </button>
+            </div>
+          ))}
+        </section>
+      )}
+
       {qrModalData && <QrModal data={qrModalData} onClose={() => setQrModalData(null)} />}
+      {cloakroomReceipt && <CloakroomReceiptModal receipt={cloakroomReceipt} onClose={() => setCloakroomReceipt(null)} />}
     </PageContainer>
   );
 }

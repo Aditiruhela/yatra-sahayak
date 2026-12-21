@@ -9,10 +9,10 @@ export const checkinService = {
     });
   },
 
-  recordGateAction(familyCode, bookingId, action) {
+  recordGateAction(familyCode, bookingId, action, extra = {}) {
     return apiRequest(API_ENDPOINTS.CHECKIN_ACTION, {
       method: 'POST',
-      body: JSON.stringify({ familyCode, bookingId, action })
+      body: JSON.stringify({ familyCode, bookingId, action, ...extra })
     });
   },
 

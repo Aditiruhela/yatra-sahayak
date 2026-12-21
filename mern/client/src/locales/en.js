@@ -226,7 +226,13 @@ export default {
       memberNamePlaceholder: 'Visitor Name',
       addVisitorBtn: 'Add Visitor',
       removeVisitorBtn: 'Remove',
-      hasPhone: 'Has phone?',
+      hasPhone: 'Has a Phone',
+      belongingsTitle: 'Cloakroom Item Declaration (Optional Estimate)',
+      phonesCount: 'Phones',
+      backpacksCount: 'Backpacks',
+      otherLuggageCount: 'Other Luggage',
+      suitcasesCount: 'Large Suitcases',
+      noBelongingsBtn: 'No Belongings',
       accessPinLabel: 'Create Personal Access PIN (4-6 digits to view or cancel pass)',
       accessPinRequiredLabel: 'Create Personal Access PIN (4-6 digits to view or cancel pass)',
       accessPinOptionalLabel: 'Optional Recovery Access PIN (4-6 digits, optional when signed in)',
@@ -254,7 +260,11 @@ export default {
       crowdLow: 'Low / Calm Crowd',
       crowdModerate: 'Moderate Crowd',
       crowdHigh: 'High / Festival Crowd',
-      guidelinesHeading: 'Applicable Temple Entry Guidelines'
+      guidelinesHeading: 'Applicable Temple Entry Guidelines',
+      belongingsHeading: 'Estimated Cloakroom Item Declaration',
+      estimateDisclaimer: 'Declaration is an estimate only. Actual deposited items & applicable locker allocations are confirmed physically by cloakroom staff.',
+      freeGraceLabel: 'Free Storage Window:',
+      termsAckLabel: 'I acknowledge that declared items are an estimate only and overstay fees (after free slot + grace period) apply based on staff-verified belongings.'
     },
     calendar: {
       legendCalm: 'Shanti Darshan (<1.3x)',

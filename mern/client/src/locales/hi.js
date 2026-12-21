@@ -227,6 +227,12 @@ export default {
       addVisitorBtn: 'यात्री जोड़ें',
       removeVisitorBtn: 'हटाएं',
       hasPhone: 'मोबाइल उपलब्ध है?',
+      belongingsTitle: 'क्लॉक रूम सामान घोषणा (वैकल्पिक अनुमान)',
+      phonesCount: 'मोबाइल फोन',
+      backpacksCount: 'बैकपैक',
+      otherLuggageCount: 'अन्य सामान',
+      suitcasesCount: 'बड़े सूटकेस',
+      noBelongingsBtn: 'कोई सामान नहीं',
       accessPinLabel: 'व्यक्तिगत सुरक्षा पिन बनाएं (4-6 अंक)',
       accessPinRequiredLabel: 'व्यक्तिगत सुरक्षा पिन बनाएं (पास देखने/रद्द करने हेतु 4-6 अंक)',
       accessPinOptionalLabel: 'वैकल्पिक रिकवरी पिन (साइन इन होने पर वैकल्पिक, 4-6 अंक)',
@@ -254,7 +260,11 @@ export default {
       crowdLow: 'कम / सामान्य भीड़',
       crowdModerate: 'मध्यम भीड़',
       crowdHigh: 'अधिक / पर्व भीड़',
-      guidelinesHeading: 'प्रमुख मंदिर प्रवेश दिशानिर्देश'
+      guidelinesHeading: 'प्रमुख मंदिर प्रवेश दिशानिर्देश',
+      belongingsHeading: 'क्लॉक रूम सामान विवरण (केवल अनुमान)',
+      estimateDisclaimer: 'यह विवरण केवल अनुमान है। वास्तविक जमा सामान और शुल्क की पुष्टि क्लॉक रूम स्टाफ द्वारा भौतिक जांच के बाद की जाएगी।',
+      freeGraceLabel: 'निःशुल्क संग्रहण अवधि:',
+      termsAckLabel: 'मैं समझता/समझती हूँ कि घोषित सामान केवल अनुमान है और अतिरिक्त समय शुल्क स्टाफ द्वारा सत्यापित सामान पर लागू होगा।'
     },
     calendar: {
       legendCalm: 'शांति दर्शन (<1.3x)',

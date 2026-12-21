@@ -6,6 +6,7 @@ import DarshanSlots from '../components/home/DarshanSlots';
 import BookingFlowPreview from '../components/home/BookingFlowPreview';
 import CrowdForecast from '../components/home/CrowdForecast';
 import GuidelinesPreview from '../components/home/GuidelinesPreview';
+import OccupancyBar from '../components/common/OccupancyBar';
 
 export default function HomePage({ onNavigate, onBookWithDate }) {
   const [forecast, setForecast] = useState([]);
@@ -57,6 +58,10 @@ export default function HomePage({ onNavigate, onBookWithDate }) {
         onNavigate={onNavigate}
         onScrollToSection={scrollToSection}
       />
+
+      <div className="container" style={{ marginBottom: '20px' }}>
+        <OccupancyBar compact showPredictionComparison />
+      </div>
 
       <BookingFlowPreview onNavigate={onNavigate} />
 

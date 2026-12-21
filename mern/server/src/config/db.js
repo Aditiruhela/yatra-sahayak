@@ -1,6 +1,7 @@
 const mongoose = require('mongoose');
 
 let memoryServer = null;
+let memoryServerIsReplicaSet = false;
 
 function redactMongoUri(uri) {
   if (!uri || typeof uri !== 'string') return '(empty)';
@@ -91,19 +92,30 @@ async function connectDB(customUri) {
         `Starting MongoMemoryServer for isolated test run...`
     );
     try {
-      const { MongoMemoryServer } = require('mongodb-memory-server');
+      const { MongoMemoryServer, MongoMemoryReplSet } = require('mongodb-memory-server');
+      const useReplicaSet = process.env.MONGODB_REPLICA_SET === 'true';
       if (!memoryServer) {
         const binaryPath =
           'C:\\Program Files\\MongoDB\\Server\\8.2\\bin\\mongod.exe';
         const fs = require('fs');
-        const options = fs.existsSync(binaryPath)
+        const binaryOpts = fs.existsSync(binaryPath)
           ? { binary: { systemBinary: binaryPath } }
           : {};
-        memoryServer = await MongoMemoryServer.create(options);
+
+        if (useReplicaSet && MongoMemoryReplSet) {
+          memoryServer = await MongoMemoryReplSet.create({
+            ...binaryOpts,
+            replSet: { count: 1, storageEngine: 'wiredTiger' }
+          });
+          memoryServerIsReplicaSet = true;
+        } else {
+          memoryServer = await MongoMemoryServer.create(binaryOpts);
+          memoryServerIsReplicaSet = false;
+        }
       }
       const memUri = memoryServer.getUri();
       const conn = await mongoose.connect(memUri);
-      console.log(`[MongoDB] In-memory test DB at: ${memUri}`);
+      console.log(`[MongoDB] In-memory ${memoryServerIsReplicaSet ? 'ReplicaSet ' : ''}test DB at: ${memUri}`);
       return conn;
     } catch (memErr) {
       console.error('[MongoDB] Failed to start in-memory fallback:', memErr.message);
@@ -112,12 +124,54 @@ async function connectDB(customUri) {
   }
 }
 
+async function supportsTransactions() {
+  try {
+    if (memoryServerIsReplicaSet) return true;
+    const db = mongoose.connection?.db;
+    if (!db) return false;
+    const hello = await db.admin().command({ hello: 1 }).catch(() => null);
+    return Boolean(hello && (hello.setName || hello.msg === 'isdbgrid'));
+  } catch {
+    return false;
+  }
+}
+
+/**
+ * Execute `fn(session)` inside a true MongoDB multi-document ACID transaction when
+ * connected to a replica set (MongoDB Atlas or MongoMemoryReplSet), or pass `null`
+ * session gracefully on standalone instances.
+ */
+async function runWithOptionalTransaction(fn) {
+  const canTx = await supportsTransactions();
+  if (!canTx) {
+    return fn(null);
+  }
+  const session = await mongoose.startSession();
+  try {
+    let result;
+    await session.withTransaction(async () => {
+      result = await fn(session);
+    });
+    return result;
+  } finally {
+    await session.endSession();
+  }
+}
+
 async function disconnectDB() {
   await mongoose.disconnect();
   if (memoryServer) {
     await memoryServer.stop();
     memoryServer = null;
+    memoryServerIsReplicaSet = false;
   }
 }
 
-module.exports = { connectDB, disconnectDB, redactMongoUri, inspectMongoUri };
+module.exports = {
+  connectDB,
+  disconnectDB,
+  redactMongoUri,
+  inspectMongoUri,
+  supportsTransactions,
+  runWithOptionalTransaction
+};

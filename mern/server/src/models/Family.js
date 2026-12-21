@@ -11,10 +11,32 @@ const mongoose = require('mongoose');
 const MemberSchema = new mongoose.Schema({
   name: { type: String, required: true },
   hasPhone: { type: Boolean, default: false },
+  phoneCount: { type: Number, min: 0 },
+  backpackCount: { type: Number, min: 0 },
+  otherLuggageCount: { type: Number, min: 0 },
+  suitcaseCount: { type: Number, min: 0 },
   lastLocation: { type: mongoose.Schema.Types.Mixed, default: null },
   lastCheckpoint: { type: String, default: null },
   lastSeen: { type: String, default: null },
   trackingConsent: { type: Boolean, default: false }
+}, { _id: false });
+
+const MemberGateStateSchema = new mongoose.Schema({
+  memberIndex: { type: Number, required: true, min: 0 },
+  name: { type: String, required: true },
+  gateStatus: { type: String, enum: [null, 'checked_in', 'checked_out'], default: null },
+  checkInAt: { type: String, default: null },
+  checkOutAt: { type: String, default: null },
+  entryCount: { type: Number, default: 0, min: 0 },
+  exitCount: { type: Number, default: 0, min: 0 },
+  emergencyExited: { type: Boolean, default: false }
+}, { _id: false });
+
+const DeclaredItemsSummarySchema = new mongoose.Schema({
+  phoneCount: { type: Number, default: 0, min: 0 },
+  backpackCount: { type: Number, default: 0, min: 0 },
+  otherLuggageCount: { type: Number, default: 0, min: 0 },
+  suitcaseCount: { type: Number, default: 0, min: 0 }
 }, { _id: false });
 
 const BookingSchema = new mongoose.Schema({
@@ -24,6 +46,14 @@ const BookingSchema = new mongoose.Schema({
   channel: { type: String, enum: ['online', 'counter'], default: 'online' },
   status: { type: String, enum: ['confirmed', 'cancelled'], default: 'confirmed' },
   checkStatus: { type: String, enum: [null, 'checked_in', 'checked_out'], default: null },
+  memberStates: { type: [MemberGateStateSchema], default: undefined },
+  declaredItems: { type: DeclaredItemsSummarySchema, default: undefined },
+  storageTermsAccepted: { type: Boolean, default: false },
+  depositStatus: {
+    type: String,
+    enum: ['none', 'deposited', 'partial_return', 'returned'],
+    default: 'none'
+  },
   bookedAt: { type: String, default: () => new Date().toISOString() },
   cancelledAt: { type: String, default: null },
   checkInAt: { type: String, default: null },

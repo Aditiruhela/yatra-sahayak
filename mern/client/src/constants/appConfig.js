@@ -52,7 +52,18 @@ export const API_ENDPOINTS = Object.freeze({
   INSIGHTS_BOOKINGS: '/insights/bookings',
   FESTIVALS: '/festivals',
   FESTIVALS_SYNC: '/festivals/sync',
-  FESTIVALS_DATE: '/festivals/date'
+  FESTIVALS_DATE: '/festivals/date',
+  OCCUPANCY_LIVE: '/occupancy/live',
+  OCCUPANCY_STREAM: '/occupancy/stream',
+  OCCUPANCY_MOVEMENTS: '/occupancy/movements',
+  CLOAKROOM_POLICY_PUBLIC: '/cloakroom/policy/public',
+  CLOAKROOM_MY_DEPOSITS: '/cloakroom/my-deposits',
+  CLOAKROOM_LOOKUP_BOOKING: '/cloakroom/lookup-booking',
+  CLOAKROOM_LOCKERS: '/cloakroom/lockers',
+  CLOAKROOM_DEPOSITS: '/cloakroom/deposits',
+  ADMIN_CLOAKROOM_POLICY: '/admin/cloakroom/policy',
+  ADMIN_CLOAKROOM_LOCKERS: '/admin/cloakroom/lockers',
+  ADMIN_CLOAKROOM_ANALYTICS: '/admin/cloakroom/analytics'
 });
 
 export const SUPPORTED_LANGUAGES = Object.freeze([
@@ -113,6 +124,13 @@ export const VALIDATION_RULES = Object.freeze({
   MIN_AGE: 0,
   MAX_AGE: 120,
   MAX_MEMBERS: 15
+});
+
+export const ITEM_LIMITS = Object.freeze({
+  MAX_PHONE_PER_VISITOR: 5,
+  MAX_BACKPACK_PER_VISITOR: 5,
+  MAX_LUGGAGE_PER_VISITOR: 5,
+  MAX_SUITCASE_PER_VISITOR: 4
 });
 
 export const ROLES = Object.freeze({

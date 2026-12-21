@@ -1,8 +1,9 @@
 import React, { useState } from 'react';
-import { VALIDATION_RULES } from '../../constants/appConfig';
+import { VALIDATION_RULES, ITEM_LIMITS } from '../../constants/appConfig';
 import { sanitizeDigits } from '../../utils/formatters';
 import { useLanguage } from '../../hooks/useLanguage';
 import FormField from '../common/FormField';
+import { PhoneDeviceIcon, BackpackIcon, LuggageIcon, SuitcaseIcon } from '../common/Icons';
 
 const QUICK_MEMBER_COUNTS = [1, 2, 3, 4, 5, 6, 7, 8];
 
@@ -111,37 +112,117 @@ export default function VisitorForm({
           )}
         </div>
 
-        {members.map((member, idx) => (
-          <div key={idx} className="memberRow">
-            <input
-              type="text"
-              aria-label={`${vf.memberNamePlaceholder || 'Visitor'} ${idx + 1}`}
-              placeholder={`${vf.memberNamePlaceholder || 'Visitor Name'} ${idx + 1}`}
-              required
-              value={member.name}
-              onChange={e => onMemberChange(idx, 'name', e.target.value)}
-            />
-            <label className="checkboxLabel">
-              <input
-                type="checkbox"
-                checked={member.hasPhone}
-                onChange={e => onMemberChange(idx, 'hasPhone', e.target.checked)}
-              />
-              {vf.hasPhone || 'Has phone?'}
-            </label>
-            {onRemoveMember && members.length > 1 && (
-              <button
-                type="button"
-                className="btn-remove-member"
-                aria-label={`${vf.removeVisitorBtn || 'Remove'} ${idx + 1}`}
-                onClick={() => onRemoveMember(idx)}
-              >
-                {vf.removeVisitorBtn || 'Remove'}
-              </button>
-            )}
-          </div>
-        ))}
+        {members.map((member, idx) => {
+          const hasPhone = Boolean(member.hasPhone);
+          const phoneVal = hasPhone
+            ? (member.phoneCount === undefined || member.phoneCount === null ? 1 : member.phoneCount)
+            : 0;
+          const backpackVal = member.backpackCount ?? 0;
+          const luggageVal = member.otherLuggageCount ?? 0;
+          const suitcaseVal = member.suitcaseCount ?? 0;
+
+          return (
+            <div key={idx} className="memberItemGroup">
+              <div className="memberRow">
+                <input
+                  type="text"
+                  aria-label={`${vf.memberNamePlaceholder || 'Visitor'} ${idx + 1}`}
+                  placeholder={`${vf.memberNamePlaceholder || 'Visitor Name'} ${idx + 1}`}
+                  required
+                  value={member.name}
+                  onChange={e => onMemberChange(idx, 'name', e.target.value)}
+                />
+                <label className="checkboxLabel">
+                  <input
+                    type="checkbox"
+                    checked={hasPhone}
+                    onChange={e => onMemberChange(idx, 'hasPhone', e.target.checked)}
+                  />
+                  {vf.hasPhone || 'Has a Phone'}
+                </label>
+                {onRemoveMember && members.length > 1 && (
+                  <button
+                    type="button"
+                    className="btn-remove-member"
+                    aria-label={`${vf.removeVisitorBtn || 'Remove'} ${idx + 1}`}
+                    onClick={() => onRemoveMember(idx)}
+                  >
+                    {vf.removeVisitorBtn || 'Remove'}
+                  </button>
+                )}
+              </div>
+
+              <div className="memberItemsRow" aria-label={`Belongings estimate for Visitor ${idx + 1}`}>
+                <label className="itemQtyBox">
+                  <span className="itemQtyLabel">
+                    <PhoneDeviceIcon size={14} /> {vf.phonesCount || 'Phones'}
+                  </span>
+                  <input
+                    type="number"
+                    min={hasPhone ? 1 : 0}
+                    max={hasPhone ? ITEM_LIMITS.MAX_PHONE_PER_VISITOR : 0}
+                    step={1}
+                    disabled={!hasPhone}
+                    aria-label={`Phones for Visitor ${idx + 1}`}
+                    value={phoneVal}
+                    onChange={e => onMemberChange(idx, 'phoneCount', e.target.value)}
+                  />
+                </label>
+                <label className="itemQtyBox">
+                  <span className="itemQtyLabel">
+                    <BackpackIcon size={14} /> {vf.backpacksCount || 'Backpacks'}
+                  </span>
+                  <input
+                    type="number"
+                    min={0}
+                    max={ITEM_LIMITS.MAX_BACKPACK_PER_VISITOR}
+                    step={1}
+                    aria-label={`Backpacks for Visitor ${idx + 1}`}
+                    value={backpackVal}
+                    onChange={e => onMemberChange(idx, 'backpackCount', e.target.value)}
+                  />
+                </label>
+                <label className="itemQtyBox">
+                  <span className="itemQtyLabel">
+                    <LuggageIcon size={14} /> {vf.otherLuggageCount || 'Other Luggage'}
+                  </span>
+                  <input
+                    type="number"
+                    min={0}
+                    max={ITEM_LIMITS.MAX_LUGGAGE_PER_VISITOR}
+                    step={1}
+                    aria-label={`Other luggage for Visitor ${idx + 1}`}
+                    value={luggageVal}
+                    onChange={e => onMemberChange(idx, 'otherLuggageCount', e.target.value)}
+                  />
+                </label>
+                <label className="itemQtyBox">
+                  <span className="itemQtyLabel">
+                    <SuitcaseIcon size={14} /> {vf.suitcasesCount || 'Large Suitcases'}
+                  </span>
+                  <input
+                    type="number"
+                    min={0}
+                    max={ITEM_LIMITS.MAX_SUITCASE_PER_VISITOR}
+                    step={1}
+                    aria-label={`Large suitcases for Visitor ${idx + 1}`}
+                    value={suitcaseVal}
+                    onChange={e => onMemberChange(idx, 'suitcaseCount', e.target.value)}
+                  />
+                </label>
+                <button
+                  type="button"
+                  className="btn-secondary itemResetBtn"
+                  onClick={() => onMemberChange(idx, '__clearItems', true)}
+                >
+                  {vf.noBelongingsBtn || 'No Belongings'}
+                </button>
+              </div>
+            </div>
+          );
+        })}
         {fieldErrors.members && <span className="form-field-error">{fieldErrors.members}</span>}
+        {fieldErrors.items && <span className="form-field-error">{fieldErrors.items}</span>}
       </div>
 
       <FormField

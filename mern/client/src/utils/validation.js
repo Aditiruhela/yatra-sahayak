@@ -1,4 +1,4 @@
-import { VALIDATION_RULES } from '../constants/appConfig';
+import { VALIDATION_RULES, ITEM_LIMITS } from '../constants/appConfig';
 
 export function validatePhone(phone, isRequired = true) {
   const cleaned = String(phone || '').trim();
@@ -135,6 +135,39 @@ export function validateBookingStep1({ selectedDate, selectedSlot, todayStr }) {
   };
 }
 
+export function computeDeclaredItemsSummary(members = []) {
+  return (Array.isArray(members) ? members : []).reduce(
+    (acc, m) => {
+      const hasPhone = Boolean(m?.hasPhone);
+      const phones = hasPhone
+        ? (m.phoneCount === undefined || m.phoneCount === null || m.phoneCount === '' ? 1 : Number(m.phoneCount))
+        : Number(m?.phoneCount || 0);
+      acc.phoneCount += Math.max(0, Number.isFinite(phones) ? Math.floor(phones) : 0);
+      acc.backpackCount += Math.max(0, Number.isFinite(Number(m?.backpackCount)) ? Math.floor(Number(m.backpackCount)) : 0);
+      acc.otherLuggageCount += Math.max(0, Number.isFinite(Number(m?.otherLuggageCount)) ? Math.floor(Number(m.otherLuggageCount)) : 0);
+      acc.suitcaseCount += Math.max(0, Number.isFinite(Number(m?.suitcaseCount)) ? Math.floor(Number(m.suitcaseCount)) : 0);
+      return acc;
+    },
+    { phoneCount: 0, backpackCount: 0, otherLuggageCount: 0, suitcaseCount: 0 }
+  );
+}
+
+function validateMemberItemField(rawVal, label, maxVal, minVal = 0) {
+  if (rawVal === undefined || rawVal === null || rawVal === '') {
+    return minVal > 0
+      ? { valid: false, error: `${label} must be at least ${minVal}.` }
+      : { valid: true, value: 0 };
+  }
+  const num = Number(rawVal);
+  if (!Number.isFinite(num) || !Number.isInteger(num) || num < minVal || num > maxVal) {
+    return {
+      valid: false,
+      error: `${label} must be a whole number between ${minVal} and ${maxVal}.`
+    };
+  }
+  return { valid: true, value: num };
+}
+
 export function validateBookingStep2({
   familyName,
   leadPhone,
@@ -167,6 +200,32 @@ export function validateBookingStep2({
     const emptyIdx = members.findIndex(m => !m.name || !m.name.trim());
     if (emptyIdx !== -1) {
       errors.members = `Please enter the name for Pilgrim ${emptyIdx + 1}.`;
+    } else {
+      for (let i = 0; i < members.length; i += 1) {
+        const m = members[i];
+        const phoneQtyVal = m.hasPhone
+          ? validateMemberItemField(m.phoneCount === undefined ? 1 : m.phoneCount, `Phones (${m.name})`, ITEM_LIMITS.MAX_PHONE_PER_VISITOR, 1)
+          : validateMemberItemField(m.phoneCount ?? 0, `Phones (${m.name})`, 0, 0);
+        if (!phoneQtyVal.valid) {
+          errors.items = phoneQtyVal.error;
+          break;
+        }
+        const bp = validateMemberItemField(m.backpackCount ?? 0, `Backpacks (${m.name})`, ITEM_LIMITS.MAX_BACKPACK_PER_VISITOR, 0);
+        if (!bp.valid) {
+          errors.items = bp.error;
+          break;
+        }
+        const lg = validateMemberItemField(m.otherLuggageCount ?? 0, `Other luggage (${m.name})`, ITEM_LIMITS.MAX_LUGGAGE_PER_VISITOR, 0);
+        if (!lg.valid) {
+          errors.items = lg.error;
+          break;
+        }
+        const sc = validateMemberItemField(m.suitcaseCount ?? 0, `Large suitcases (${m.name})`, ITEM_LIMITS.MAX_SUITCASE_PER_VISITOR, 0);
+        if (!sc.valid) {
+          errors.items = sc.error;
+          break;
+        }
+      }
     }
   }
 

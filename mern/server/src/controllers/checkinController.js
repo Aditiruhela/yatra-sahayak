@@ -20,11 +20,18 @@
  * conditions (e.g. concurrent scanning at separate gates) and preserve darshan safety.
  */
 
+const crypto = require('crypto');
 const jwt = require('jsonwebtoken');
 const { env } = require('../config/env');
 const Family = require('../models/Family');
 const AuditLog = require('../models/AuditLog');
+const GateMovement = require('../models/GateMovement');
+const CloakroomDeposit = require('../models/CloakroomDeposit');
 const { requiresAdditionalOwnershipProof, isVerifiedAccountOwner } = require('../services/pinSecurityService');
+const { summarizeFamilyDeclaredItems } = require('../services/itemValidationService');
+const { calculateDepositCharges } = require('../services/cloakroomBillingService');
+const { sanitizeDepositForDevotee } = require('../services/cloakroomCredentialService');
+const { notifyOccupancyChange } = require('../services/occupancyService');
 const {
   getKolkataTime,
   addDaysToDateStr,
@@ -78,6 +85,86 @@ function buildSlotLifecycleMeta(booking, kolkata) {
     startIsoIst: lifecycle.startIsoIst,
     endIsoIst: lifecycle.endIsoIst
   };
+}
+
+function resolveBookingMemberStates(family, booking) {
+  const members = Array.isArray(family?.members) ? family.members : [];
+  const existing = Array.isArray(booking?.memberStates) ? booking.memberStates : [];
+
+  return members.map((m, idx) => {
+    const found = existing.find(s => Number(s.memberIndex) === idx);
+    if (found) {
+      return {
+        memberIndex: idx,
+        name: found.name || m.name,
+        gateStatus: found.gateStatus ?? null,
+        checkInAt: found.checkInAt || null,
+        checkOutAt: found.checkOutAt || null,
+        entryCount: found.entryCount || 0,
+        exitCount: found.exitCount || 0,
+        emergencyExited: Boolean(found.emergencyExited)
+      };
+    }
+    return {
+      memberIndex: idx,
+      name: m.name,
+      gateStatus: booking?.checkStatus || null,
+      checkInAt: booking?.checkInAt || null,
+      checkOutAt: booking?.checkOutAt || null,
+      entryCount: booking?.checkStatus ? 1 : 0,
+      exitCount: booking?.checkStatus === 'checked_out' ? 1 : 0,
+      emergencyExited: false
+    };
+  });
+}
+
+function summarizeMemberGateStatus(memberStates) {
+  const insideCount = memberStates.filter(s => s.gateStatus === 'checked_in').length;
+  const exitedCount = memberStates.filter(s => s.gateStatus === 'checked_out').length;
+  const totalCount = memberStates.length;
+  let derivedCheckStatus = null;
+  if (insideCount > 0) derivedCheckStatus = 'checked_in';
+  else if (exitedCount > 0) derivedCheckStatus = 'checked_out';
+  return { insideCount, exitedCount, totalCount, derivedCheckStatus };
+}
+
+async function recordMovementLedger({
+  family,
+  booking,
+  action,
+  scope = 'family',
+  memberIndices = [],
+  memberNames = [],
+  headcountDelta,
+  source = 'qr',
+  reason = '',
+  actor
+}) {
+  if (!headcountDelta || headcountDelta === 0) return null;
+  const absCount = Math.abs(headcountDelta);
+  try {
+    return await GateMovement.create({
+      eventId: `GM-${Date.now()}-${crypto.randomInt(100, 999)}`,
+      familyCode: family.familyCode,
+      bookingId: booking.bookingId,
+      visitDate: booking.visitDate,
+      slotId: booking.slotId,
+      action,
+      scope,
+      memberIndices,
+      memberNames,
+      headcountDelta,
+      absCount,
+      source,
+      reason: String(reason || '').trim(),
+      actorId: String(actor?.id || actor?.userId || 'staff'),
+      actorRole: String(actor?.role || 'staff'),
+      timestamp: new Date()
+    });
+  } catch (err) {
+    console.warn('[GateMovement] Failed to append ledger:', err.message);
+    return null;
+  }
 }
 const { verifyQr, generateSignedQr } = require('../services/qrService');
 
@@ -173,6 +260,13 @@ async function checkinGate(req, res) {
     }
 
     if (!booking.checkStatus || booking.checkStatus === null) {
+      const initialStates = resolveBookingMemberStates(family, booking).map(s => ({
+        ...s,
+        gateStatus: 'checked_in',
+        checkInAt: nowIso,
+        entryCount: (s.entryCount || 0) + 1
+      }));
+
       // Transition: null -> checked_in (Atomic conditional update)
       const updatedFamily = await Family.findOneAndUpdate(
         {
@@ -188,7 +282,8 @@ async function checkinGate(req, res) {
         {
           $set: {
             'bookings.$.checkStatus': 'checked_in',
-            'bookings.$.checkInAt': nowIso
+            'bookings.$.checkInAt': nowIso,
+            'bookings.$.memberStates': initialStates
           }
         },
         { new: true }
@@ -199,6 +294,19 @@ async function checkinGate(req, res) {
       }
 
       const updatedBooking = updatedFamily.bookings.find(b => b.bookingId === booking.bookingId);
+      const count = updatedFamily.members.length || 1;
+
+      await recordMovementLedger({
+        family: updatedFamily,
+        booking: updatedBooking,
+        action: 'entry',
+        scope: 'family',
+        memberIndices: initialStates.map(s => s.memberIndex),
+        memberNames: initialStates.map(s => s.name),
+        headcountDelta: count,
+        source: verification.isLegacy ? 'legacy' : 'qr',
+        actor: req.user
+      });
 
       // AuditLog entry for gate action per Phase 8 specification
       await AuditLog.create({
@@ -217,6 +325,8 @@ async function checkinGate(req, res) {
         },
         timestamp: new Date()
       }).catch(err => console.warn('[AuditLog] Check-in audit log failed:', err.message));
+
+      notifyOccupancyChange();
 
       return res.json({
         success: true,
@@ -234,6 +344,15 @@ async function checkinGate(req, res) {
     }
 
     if (booking.checkStatus === 'checked_in') {
+      const currentStates = resolveBookingMemberStates(family, booking);
+      const activeInside = currentStates.filter(s => s.gateStatus === 'checked_in');
+      const nextStates = currentStates.map(s => (
+        s.gateStatus === 'checked_in'
+          ? { ...s, gateStatus: 'checked_out', checkOutAt: nowIso, exitCount: (s.exitCount || 0) + 1 }
+          : s
+      ));
+      const exitDelta = activeInside.length > 0 ? activeInside.length : (family.members.length || 1);
+
       // Transition: checked_in -> checked_out (Atomic conditional update)
       const updatedFamily = await Family.findOneAndUpdate(
         {
@@ -249,7 +368,8 @@ async function checkinGate(req, res) {
         {
           $set: {
             'bookings.$.checkStatus': 'checked_out',
-            'bookings.$.checkOutAt': nowIso
+            'bookings.$.checkOutAt': nowIso,
+            'bookings.$.memberStates': nextStates
           }
         },
         { new: true }
@@ -261,12 +381,24 @@ async function checkinGate(req, res) {
 
       const updatedBooking = updatedFamily.bookings.find(b => b.bookingId === booking.bookingId);
 
+      await recordMovementLedger({
+        family: updatedFamily,
+        booking: updatedBooking,
+        action: 'exit',
+        scope: 'family',
+        memberIndices: activeInside.map(s => s.memberIndex),
+        memberNames: activeInside.map(s => s.name),
+        headcountDelta: -exitDelta,
+        source: verification.isLegacy ? 'legacy' : 'qr',
+        actor: req.user
+      });
+
       // AuditLog entry for gate action per Phase 8 specification
       await AuditLog.create({
         actorId: req.user?.id || req.user?.userId || 'staff',
         actorEmail: req.user?.email || req.user?.username || 'staff@yatrasahayak.in',
         actorRole: req.user?.role || 'staff',
-        action: 'GATE_ENTRY',
+        action: 'GATE_EXIT',
         targetType: 'FamilyBooking',
         targetId: booking.bookingId,
         details: {
@@ -278,6 +410,8 @@ async function checkinGate(req, res) {
         },
         timestamp: new Date()
       }).catch(err => console.warn('[AuditLog] Check-in audit log failed:', err.message));
+
+      notifyOccupancyChange();
 
       return res.json({
         success: true,
@@ -661,6 +795,18 @@ async function lookupFamilyPass(req, res) {
       });
     }
 
+    const bIds = todayBookings.map(b => b.bookingId);
+    const [deposits, movements] = await Promise.all([
+      CloakroomDeposit.find({ bookingId: { $in: bIds } }).lean(),
+      GateMovement.find({ bookingId: { $in: bIds } }).sort({ timestamp: -1 }).limit(30).lean()
+    ]);
+
+    const depByBk = new Map();
+    for (const d of deposits) {
+      if (!depByBk.has(d.bookingId) || d.status !== 'returned') depByBk.set(d.bookingId, d);
+    }
+
+    const now = new Date();
     return res.json({
       family: {
         familyCode: family.familyCode,
@@ -669,17 +815,28 @@ async function lookupFamilyPass(req, res) {
         membersCount: family.members.length,
         members: family.members
       },
-      bookings: todayBookings.map(b => ({
-        bookingId: b.bookingId,
-        visitDate: b.visitDate,
-        slotId: b.slotId,
-        channel: b.channel || 'online',
-        status: b.status,
-        checkStatus: b.checkStatus,
-        checkInAt: b.checkInAt,
-        checkOutAt: b.checkOutAt,
-        slotLifecycle: buildSlotLifecycleMeta(b, kolkata)
-      })),
+      bookings: todayBookings.map(b => {
+        const memberStates = resolveBookingMemberStates(family, b);
+        const gateSummary = summarizeMemberGateStatus(memberStates);
+        const dep = depByBk.get(b.bookingId) || null;
+        return {
+          bookingId: b.bookingId,
+          visitDate: b.visitDate,
+          slotId: b.slotId,
+          channel: b.channel || 'online',
+          status: b.status,
+          checkStatus: b.checkStatus,
+          checkInAt: b.checkInAt,
+          checkOutAt: b.checkOutAt,
+          depositStatus: b.depositStatus || (dep ? dep.status : 'none'),
+          declaredItems: summarizeFamilyDeclaredItems(family, b),
+          memberStates,
+          gateSummary,
+          activeDeposit: dep ? sanitizeDepositForDevotee(dep, calculateDepositCharges(dep, now)) : null,
+          slotLifecycle: buildSlotLifecycleMeta(b, kolkata)
+        };
+      }),
+      gateMovements: movements,
       targetDate: resolvedTargetDate
     });
   } catch (err) {
@@ -688,19 +845,36 @@ async function lookupFamilyPass(req, res) {
   }
 }
 
+const SUPPORTED_GATE_ACTIONS = [
+  'record_entry',
+  'record_exit',
+  'record_member_entry',
+  'record_member_exit',
+  'record_reentry',
+  'emergency_exit',
+  'manual_correction'
+];
+
 /**
- * Phase 2: Staff explicitly chooses an action for a specific booking.
+ * Phase 2: Staff explicitly chooses an action for a specific booking or subset of visitors.
  */
 async function recordGateAction(req, res) {
   try {
-    const { familyCode, bookingId, action } = req.body;
+    const {
+      familyCode,
+      bookingId,
+      action,
+      memberIndices,
+      reason = '',
+      correctionType
+    } = req.body;
 
     if (!familyCode || !bookingId) {
       return res.status(400).json({ error: 'Family code aur Booking ID zaroori hain.' });
     }
 
-    if (action !== 'record_entry' && action !== 'record_exit') {
-      return res.status(400).json({ error: 'Action must be "record_entry" or "record_exit".' });
+    if (!SUPPORTED_GATE_ACTIONS.includes(action)) {
+      return res.status(400).json({ error: `Unsupported action. Allowed: ${SUPPORTED_GATE_ACTIONS.join(', ')}` });
     }
 
     const family = await Family.findOne({ familyCode: familyCode.toUpperCase().trim() });
@@ -714,58 +888,300 @@ async function recordGateAction(req, res) {
     }
 
     const booking = family.bookings[bookingIndex];
-    if (booking.status === 'cancelled') {
+    if (booking.status === 'cancelled' && action !== 'emergency_exit') {
       return res.status(400).json({ error: 'Ye booking cancel ho chuki hai. Entry allowed nahi hai.' });
     }
 
     const nowIso = new Date().toISOString();
+    const memberStates = resolveBookingMemberStates(family, booking);
+    let headcountDelta = 0;
+    let movementAction = 'entry';
+    let movementScope = 'family';
+    let affectedIndices = [];
+    let affectedNames = [];
+    let sourceLabel = 'manual';
+    let responseAction = action;
+
+    const validateIndices = (rawList) => {
+      if (!Array.isArray(rawList) || rawList.length === 0) return null;
+      const valid = rawList.filter(i => Number.isInteger(i) && i >= 0 && i < memberStates.length);
+      return valid.length === rawList.length ? Array.from(new Set(valid)) : null;
+    };
 
     if (action === 'record_entry') {
-      if (booking.checkStatus === 'checked_in') {
+      if (booking.checkStatus === 'checked_in' && memberStates.every(s => s.gateStatus === 'checked_in')) {
         return res.status(400).json({ error: 'Is family ki entry pehle se darj hai.' });
       }
       if (booking.checkStatus === 'checked_out') {
         return res.status(400).json({ error: 'Ye pass already use ho chuka hai (exit complete).' });
       }
 
-      family.bookings[bookingIndex].checkStatus = 'checked_in';
-      family.bookings[bookingIndex].checkInAt = nowIso;
-    } else if (action === 'record_exit') {
-      if (!booking.checkStatus || booking.checkStatus === null) {
-        return res.status(400).json({ error: 'Pehle entry darj karein — exit bina entry ke darj nahi ho sakti.' });
+      const targets = memberStates.filter(s => s.gateStatus === null);
+      if (targets.length === 0) {
+        return res.status(400).json({ error: 'Is family ki entry pehle se darj hai.' });
       }
-      if (booking.checkStatus === 'checked_out') {
+
+      for (const t of targets) {
+        t.gateStatus = 'checked_in';
+        t.checkInAt = nowIso;
+        t.entryCount += 1;
+        affectedIndices.push(t.memberIndex);
+        affectedNames.push(t.name);
+      }
+
+      booking.checkStatus = 'checked_in';
+      booking.checkInAt = booking.checkInAt || nowIso;
+      headcountDelta = targets.length;
+      movementAction = 'entry';
+      responseAction = 'entry';
+    } else if (action === 'record_exit') {
+      const inside = memberStates.filter(s => s.gateStatus === 'checked_in');
+      if (inside.length === 0) {
+        if (!booking.checkStatus || booking.checkStatus === null) {
+          return res.status(400).json({ error: 'Pehle entry darj karein — exit bina entry ke darj nahi ho sakti.' });
+        }
         return res.status(400).json({ error: 'Is family ki exit pehle se darj hai.' });
       }
 
-      family.bookings[bookingIndex].checkStatus = 'checked_out';
-      family.bookings[bookingIndex].checkOutAt = nowIso;
+      for (const t of inside) {
+        t.gateStatus = 'checked_out';
+        t.checkOutAt = nowIso;
+        t.exitCount += 1;
+        affectedIndices.push(t.memberIndex);
+        affectedNames.push(t.name);
+      }
+
+      booking.checkStatus = 'checked_out';
+      booking.checkOutAt = nowIso;
+      headcountDelta = -inside.length;
+      movementAction = 'exit';
+      responseAction = 'exit';
+    } else if (action === 'record_member_entry') {
+      const indices = validateIndices(memberIndices);
+      if (!indices) {
+        return res.status(400).json({ error: 'Valid memberIndices array is required for individual check-in.' });
+      }
+      for (const idx of indices) {
+        const st = memberStates[idx];
+        if (st.gateStatus === 'checked_in') {
+          return res.status(400).json({ error: `${st.name} is already checked in.` });
+        }
+        if (st.gateStatus === 'checked_out') {
+          return res.status(400).json({ error: `${st.name} has already exited. Use audited re-entry if permitted.` });
+        }
+      }
+      for (const idx of indices) {
+        const st = memberStates[idx];
+        st.gateStatus = 'checked_in';
+        st.checkInAt = nowIso;
+        st.entryCount += 1;
+        affectedIndices.push(idx);
+        affectedNames.push(st.name);
+      }
+      booking.checkStatus = 'checked_in';
+      booking.checkInAt = booking.checkInAt || nowIso;
+      headcountDelta = indices.length;
+      movementAction = 'entry';
+      movementScope = 'member';
+      responseAction = 'member_entry';
+    } else if (action === 'record_member_exit') {
+      const indices = validateIndices(memberIndices);
+      if (!indices) {
+        return res.status(400).json({ error: 'Valid memberIndices array is required for individual exit.' });
+      }
+      for (const idx of indices) {
+        const st = memberStates[idx];
+        if (st.gateStatus !== 'checked_in') {
+          return res.status(400).json({ error: `${st.name} has not been checked in yet and cannot record normal exit.` });
+        }
+      }
+      for (const idx of indices) {
+        const st = memberStates[idx];
+        st.gateStatus = 'checked_out';
+        st.checkOutAt = nowIso;
+        st.exitCount += 1;
+        affectedIndices.push(idx);
+        affectedNames.push(st.name);
+      }
+      const { derivedCheckStatus } = summarizeMemberGateStatus(memberStates);
+      booking.checkStatus = derivedCheckStatus || 'checked_out';
+      if (booking.checkStatus === 'checked_out') {
+        booking.checkOutAt = nowIso;
+      }
+      headcountDelta = -indices.length;
+      movementAction = 'exit';
+      movementScope = 'member';
+      responseAction = 'member_exit';
+    } else if (action === 'record_reentry') {
+      if (!reason || String(reason).trim().length < 5) {
+        return res.status(400).json({ error: 'Audited re-entry requires a reason (min 5 characters).' });
+      }
+      const indices = validateIndices(memberIndices) ||
+        memberStates.filter(s => s.gateStatus === 'checked_out').map(s => s.memberIndex);
+      if (!indices || indices.length === 0) {
+        return res.status(400).json({ error: 'No previously exited members selected for re-entry.' });
+      }
+      for (const idx of indices) {
+        const st = memberStates[idx];
+        if (st.gateStatus !== 'checked_out') {
+          return res.status(400).json({ error: `${st.name} must have exited before recording re-entry.` });
+        }
+      }
+      for (const idx of indices) {
+        const st = memberStates[idx];
+        st.gateStatus = 'checked_in';
+        st.checkInAt = nowIso;
+        st.entryCount += 1;
+        affectedIndices.push(idx);
+        affectedNames.push(st.name);
+      }
+      booking.checkStatus = 'checked_in';
+      headcountDelta = indices.length;
+      movementAction = 'reentry';
+      movementScope = indices.length === memberStates.length ? 'family' : 'member';
+      responseAction = 'reentry';
+    } else if (action === 'emergency_exit') {
+      // Physical emergency egress MUST NEVER be blocked by unpaid dues, prior state, or missing QR
+      const emgReason = String(reason || 'Emergency evacuation / medical exit override').trim();
+      const indices = validateIndices(memberIndices) || memberStates.map(s => s.memberIndex);
+      let checkedInExited = 0;
+
+      for (const idx of indices) {
+        const st = memberStates[idx];
+        if (st.gateStatus === 'checked_in') {
+          checkedInExited += 1;
+        }
+        st.gateStatus = 'checked_out';
+        st.checkOutAt = nowIso;
+        st.emergencyExited = true;
+        if (st.exitCount === 0 && st.entryCount > 0) st.exitCount += 1;
+        affectedIndices.push(idx);
+        affectedNames.push(st.name);
+      }
+
+      const { derivedCheckStatus } = summarizeMemberGateStatus(memberStates);
+      booking.checkStatus = derivedCheckStatus || 'checked_out';
+      booking.checkOutAt = nowIso;
+      headcountDelta = checkedInExited > 0 ? -checkedInExited : 0;
+      movementAction = 'emergency_exit';
+      sourceLabel = 'emergency';
+      responseAction = 'emergency_exit';
+
+      if (checkedInExited === 0) {
+        // Record audit log for emergency exit even when entry wasn't scanned, without decrementing occupancy below 0
+        await GateMovement.create({
+          eventId: `GM-EMG-${Date.now()}-${crypto.randomInt(100, 999)}`,
+          familyCode: family.familyCode,
+          bookingId: booking.bookingId,
+          visitDate: booking.visitDate,
+          slotId: booking.slotId,
+          action: 'emergency_exit',
+          scope: indices.length === memberStates.length ? 'family' : 'member',
+          memberIndices: affectedIndices,
+          memberNames: affectedNames,
+          headcountDelta: 0,
+          absCount: indices.length,
+          source: 'emergency',
+          reason: emgReason,
+          actorId: String(req.user?.id || req.user?.userId || 'staff'),
+          actorRole: String(req.user?.role || 'staff'),
+          timestamp: new Date()
+        }).catch(() => {});
+      }
+    } else if (action === 'manual_correction') {
+      if (!reason || String(reason).trim().length < 5) {
+        return res.status(400).json({ error: 'Manual gate correction requires an audit reason (min 5 characters).' });
+      }
+      if (!['entry_correction', 'exit_correction'].includes(correctionType)) {
+        return res.status(400).json({ error: 'correctionType must be "entry_correction" or "exit_correction".' });
+      }
+      const indices = validateIndices(memberIndices) || memberStates.map(s => s.memberIndex);
+      if (correctionType === 'entry_correction') {
+        for (const idx of indices) {
+          const st = memberStates[idx];
+          if (st.gateStatus !== 'checked_in') {
+            st.gateStatus = 'checked_in';
+            st.checkInAt = nowIso;
+            st.entryCount += 1;
+            headcountDelta += 1;
+          }
+          affectedIndices.push(idx);
+          affectedNames.push(st.name);
+        }
+        booking.checkStatus = 'checked_in';
+        movementAction = 'manual_entry_correction';
+      } else {
+        for (const idx of indices) {
+          const st = memberStates[idx];
+          if (st.gateStatus === 'checked_in') {
+            headcountDelta -= 1;
+          }
+          st.gateStatus = 'checked_out';
+          st.checkOutAt = nowIso;
+          st.exitCount += 1;
+          affectedIndices.push(idx);
+          affectedNames.push(st.name);
+        }
+        const { derivedCheckStatus } = summarizeMemberGateStatus(memberStates);
+        booking.checkStatus = derivedCheckStatus || 'checked_out';
+        if (booking.checkStatus === 'checked_out') booking.checkOutAt = nowIso;
+        movementAction = 'manual_exit_correction';
+      }
+      sourceLabel = 'lost_pass_recovery';
+      movementScope = indices.length === memberStates.length ? 'family' : 'member';
+      responseAction = correctionType;
     }
 
+    booking.memberStates = memberStates;
+    family.bookings[bookingIndex] = booking;
+    family.markModified('bookings');
     await family.save();
+
+    if (headcountDelta !== 0) {
+      await recordMovementLedger({
+        family,
+        booking,
+        action: movementAction,
+        scope: movementScope,
+        memberIndices: affectedIndices,
+        memberNames: affectedNames,
+        headcountDelta,
+        source: sourceLabel,
+        reason,
+        actor: req.user
+      });
+    }
 
     await AuditLog.create({
       actorId: req.user?.id || req.user?.userId || 'staff',
       actorEmail: req.user?.email || req.user?.username || 'staff@yatrasahayak.in',
       actorRole: req.user?.role || 'staff',
-      action: action === 'record_entry' ? 'GATE_ENTRY' : 'GATE_EXIT',
+      action: movementAction.toUpperCase(),
       targetType: 'FamilyBooking',
       targetId: booking.bookingId,
       details: {
         familyCode: family.familyCode,
         bookingId: booking.bookingId,
         visitDate: booking.visitDate,
+        affectedIndices,
+        headcountDelta,
+        reason: String(reason || '').trim(),
         membersCount: family.members.length
       },
       timestamp: new Date()
     }).catch(err => console.warn('[AuditLog] Gate action log failed:', err.message));
 
+    notifyOccupancyChange();
+
+    const gateSummary = summarizeMemberGateStatus(memberStates);
     return res.json({
       success: true,
-      action: action === 'record_entry' ? 'entry' : 'exit',
-      message: action === 'record_entry'
+      action: responseAction,
+      message: action === 'record_entry' || action === 'record_member_entry' || action === 'record_reentry'
         ? 'Entry safaltapoorvak darj ho gayi (Checked In)'
-        : 'Exit safaltapoorvak darj ho gayi (Checked Out)',
+        : action === 'emergency_exit'
+          ? 'Emergency exit recorded immediately (safety override).'
+          : 'Exit / Gate correction safaltapoorvak darj ho gayi.',
       family: {
         familyCode: family.familyCode,
         familyName: family.familyName,
@@ -773,6 +1189,8 @@ async function recordGateAction(req, res) {
         membersCount: family.members.length,
         members: family.members
       },
+      memberStates,
+      gateSummary,
       booking: family.bookings[bookingIndex]
     });
   } catch (err) {

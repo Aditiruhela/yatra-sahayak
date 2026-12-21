@@ -2076,3 +2076,237 @@ input:focus, select:focus {
     opacity: 0.035;
   }
 }
+
+/* ── Smart Cloakroom, Item Declaration & Live Occupancy Styles ─────────── */
+.memberItemGroup {
+  border: 1px solid var(--border);
+  border-radius: var(--radius-sm);
+  padding: 10px 12px;
+  margin-bottom: 10px;
+  background: var(--surface);
+}
+
+.memberItemsRow {
+  display: grid;
+  grid-template-columns: repeat(auto-fit, minmax(120px, 1fr));
+  gap: 8px;
+  align-items: end;
+  margin-top: 8px;
+}
+
+.itemQtyBox {
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+  margin: 0;
+  font-size: 0.78rem;
+  color: var(--ink-soft);
+}
+
+.itemQtyLabel {
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+  font-weight: 600;
+  color: var(--navy-900);
+}
+
+.itemQtyBox input[type="number"] {
+  padding: 6px 8px;
+  font-size: 0.88rem;
+}
+
+.itemResetBtn {
+  padding: 7px 10px;
+  font-size: 0.76rem;
+  white-space: nowrap;
+}
+
+.review-items-strip {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 10px 16px;
+  font-size: 0.82rem;
+  color: var(--navy-900);
+}
+
+.review-items-strip > .review-item-pill {
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+}
+
+.occupancy-panel {
+  background: var(--surface);
+  border: 1px solid var(--border);
+  border-left: 4px solid var(--marigold);
+  border-radius: var(--radius-md);
+  padding: 14px 16px;
+  margin-bottom: 16px;
+  box-shadow: var(--shadow-xs);
+}
+
+.occupancy-header {
+  display: flex;
+  justify-content: space-between;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 8px;
+  margin-bottom: 10px;
+}
+
+.occupancy-metrics-grid {
+  display: grid;
+  grid-template-columns: repeat(auto-fit, minmax(130px, 1fr));
+  gap: 10px;
+}
+
+.occupancy-metric {
+  background: var(--surface-muted);
+  border: 1px solid var(--border-subtle);
+  border-radius: var(--radius-sm);
+  padding: 8px 10px;
+}
+
+.metric-num {
+  display: block;
+  font-size: 1.15rem;
+  color: var(--navy-900);
+}
+
+.occupancy-footnote {
+  margin-top: 8px;
+  font-size: 0.78rem;
+  color: var(--ink-soft);
+}
+
+.stale-warning {
+  background: #fffbeb;
+  border: 1px solid #f59e0b;
+  color: #92400e;
+  border-radius: var(--radius-sm);
+  padding: 7px 10px;
+  font-size: 0.8rem;
+  margin-bottom: 8px;
+}
+
+.tab-bar {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 8px;
+}
+
+.locker-grid {
+  display: grid;
+  grid-template-columns: repeat(auto-fill, minmax(115px, 1fr));
+  gap: 8px;
+}
+
+.locker-tile {
+  display: flex;
+  flex-direction: column;
+  align-items: flex-start;
+  padding: 8px 10px;
+  border-radius: var(--radius-sm);
+  border: 1px solid var(--border);
+  font-size: 0.78rem;
+  text-align: left;
+  background: var(--surface);
+  color: var(--navy-900);
+}
+
+.locker-tile.available {
+  background: #ecfdf5;
+  border-color: #6ee7b7;
+  cursor: pointer;
+}
+
+.locker-tile.available.selected {
+  background: var(--navy-900);
+  color: #ffffff;
+  border-color: var(--marigold);
+  box-shadow: 0 0 0 2px rgba(212, 175, 55, 0.45);
+}
+
+.locker-tile.occupied {
+  background: #eef2ff;
+  border-color: #a5b4fc;
+}
+
+.locker-tile.maintenance {
+  background: #fef3c7;
+  border-color: #fcd34d;
+}
+
+.demo-payment-banner {
+  background: #fef2f2;
+  border: 1px solid #f87171;
+  color: #991b1b;
+  font-weight: 700;
+  font-size: 0.78rem;
+  text-align: center;
+  padding: 6px 10px;
+  border-radius: 6px;
+  margin-bottom: 12px;
+}
+
+.receipt-grid {
+  display: grid;
+  grid-template-columns: repeat(auto-fit, minmax(210px, 1fr));
+  gap: 6px 12px;
+  font-size: 0.8rem;
+  background: var(--surface-muted);
+  padding: 10px;
+  border-radius: 6px;
+  margin-bottom: 10px;
+  text-align: left;
+}
+
+.receipt-table {
+  width: 100%;
+  border-collapse: collapse;
+  font-size: 0.8rem;
+  margin-bottom: 10px;
+}
+
+.receipt-table th,
+.receipt-table td {
+  border-bottom: 1px solid var(--border);
+  padding: 5px 6px;
+  text-align: left;
+}
+
+.receipt-totals {
+  font-size: 0.84rem;
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+  background: var(--surface-muted);
+  padding: 8px 10px;
+  border-radius: 6px;
+}
+
+.receipt-totals > div {
+  display: flex;
+  justify-content: space-between;
+}
+
+.receipt-final-due {
+  border-top: 1px solid var(--border);
+  padding-top: 4px;
+  font-size: 0.94rem;
+  color: var(--navy-900);
+}
+
+@media print {
+  .site-header,
+  .floating-assistant-btn,
+  .modal-close-btn,
+  .devotional-global-bg {
+    display: none !important;
+  }
+  .printable-receipt {
+    box-shadow: none !important;
+    border: none !important;
+  }
+}

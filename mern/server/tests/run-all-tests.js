@@ -23,6 +23,7 @@ try {
   require('./unit/crowdEngine.test')();
   require('./unit/qrService.test')();
   require('./unit/privacyService.test')();
+  require('./unit/cloakroomBilling.test')();
   console.log('✅ ALL PURE FUNCTION UNIT TESTS PASSED.\n');
 } catch (err) {
   console.error('❌ Unit test failure:', err.message);
@@ -39,6 +40,7 @@ const serverSuites = [
   { name: 'Phase 4B: Dual-Channel OTP Auth (Phone.Email + Brevo)', file: 'test-dual-otp-auth.js' },
   { name: 'Phase 4C: Booking Wizard, Cookie Conflict & PIN Hardening', file: 'test-booking-auth-pin-regression.js' },
   { name: 'Phase 5: Gate Check-in & HMAC QR', file: 'test-phase5-checkin.js' },
+  { name: 'Phase 5B: Smart Cloakroom, Overstay Penalty & Live Occupancy (ReplicaSet)', file: 'test-cloakroom-occupancy-system.js' },
   { name: 'Phase 6: Integrations & AI Guardrails', file: 'test-phase6-integrations.js' },
   { name: 'Assistant Security & Grounded Suite', file: 'test-assistant-security.js' },
   { name: 'Phase 8: Fairness, Privacy & Reconcile', file: 'test-phase8-fairness-privacy.js' },

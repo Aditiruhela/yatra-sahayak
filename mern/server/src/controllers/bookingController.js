@@ -34,6 +34,10 @@ const {
 } = require('../services/slotsEngine');
 const { generateSignedQr } = require('../services/qrService');
 const {
+  normalizeAndValidateBookingMembers,
+  summarizeFamilyDeclaredItems
+} = require('../services/itemValidationService');
+const {
   validatePinFormat,
   hashAccessPin,
   verifyFamilyPin,
@@ -251,6 +255,7 @@ async function createBooking(req, res) {
       slotCode: rawSlotCode,
       slotId: rawSlotId,
       members,
+      storageTermsAccepted = false,
       idempotencyKey
     } = req.body;
 
@@ -267,17 +272,12 @@ async function createBooking(req, res) {
     if (!visitDate || !slotCode) {
       return res.status(400).json({ error: 'Visit date aur slot zaroori hain.' });
     }
-    if (!Array.isArray(members) || members.length === 0) {
-      return res.status(400).json({ error: 'Kam se kam 1 member zaroori hai.' });
-    }
-    if (members.length > 15) {
-      return res.status(400).json({ error: 'Ek family me maximum 15 members allowed hain.' });
-    }
-    if (members.some(m => !m.name || !m.name.trim())) {
-      return res.status(400).json({ error: 'Sabhi members ke naam zaroori hain.' });
+    const memberCheck = normalizeAndValidateBookingMembers(members);
+    if (!memberCheck.valid) {
+      return res.status(400).json({ error: memberCheck.error });
     }
 
-    const headcount = members.length;
+    const headcount = memberCheck.members.length;
     const kolkata = getKolkataTime();
     const optionalUser = extractOptionalPilgrimUser(req);
 
@@ -402,10 +402,7 @@ async function createBooking(req, res) {
         accessPin: null,
         accessPinHash: hashedPin,
         idempotencyKey: idempotencyKey ? String(idempotencyKey).trim() : undefined,
-        members: members.map(m => ({
-          name: m.name.trim(),
-          hasPhone: !!m.hasPhone
-        })),
+        members: memberCheck.members,
         bookings: [
           {
             bookingId,
@@ -414,6 +411,9 @@ async function createBooking(req, res) {
             channel: 'online',
             status: 'confirmed',
             checkStatus: null,
+            declaredItems: memberCheck.declaredItems,
+            storageTermsAccepted: Boolean(storageTermsAccepted),
+            depositStatus: 'none',
             bookedAt: new Date().toISOString(),
             cancelledAt: null
           }
@@ -478,6 +478,7 @@ async function createBooking(req, res) {
       slotCode,
       slotLabel: slotDef.label,
       headcount,
+      declaredItems: memberCheck.declaredItems,
       seatsRemaining: Math.max(0, onlineLimit - reservedSlot.bookedCount),
       qrPayload: signedQr.qrString,
       message: 'Booking safaltapoorvak darj ho gayi.'
@@ -748,6 +749,8 @@ function enrichFamilyBookingsPayload(family, todayStr) {
       leadPhone: family.leadPhone,
       membersCount: headcount,
       slotLabel: slotDef?.label || raw.slotId,
+      declaredItems: summarizeFamilyDeclaredItems(family, raw),
+      depositStatus: raw.depositStatus || 'none',
       category,
       canViewQr,
       canCancel,

@@ -4,6 +4,8 @@ import { formatIndianNumber, getTodayLocalIso } from '../utils/formatters';
 import PageContainer from '../components/layout/PageContainer';
 import StatusBadge from '../components/common/StatusBadge';
 import Loader from '../components/common/Loader';
+import OccupancyBar from '../components/common/OccupancyBar';
+import AdminCloakroomPanel from '../components/cloakroom/AdminCloakroomPanel';
 
 function formatTimestamp(ts) {
   if (!ts) return 'Never';
@@ -184,6 +186,8 @@ export default function AdminInsightsPage() {
     >
       {error && <div className="error-banner">{error}</div>}
       {syncMessage && <div className="success-banner">{syncMessage}</div>}
+
+      <OccupancyBar showPredictionComparison />
 
       <section className={`hero ${crowdData?.level || 'green'}`}>
         <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'flex-start', flexWrap: 'wrap', gap: '12px' }}>
@@ -502,6 +506,8 @@ export default function AdminInsightsPage() {
           <Loader message="Loading bookings breakdown..." />
         )}
       </section>
+
+      <AdminCloakroomPanel />
     </PageContainer>
   );
 }

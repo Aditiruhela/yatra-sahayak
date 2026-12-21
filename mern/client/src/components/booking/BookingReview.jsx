@@ -1,7 +1,9 @@
 import React from 'react';
 import { formatIndianNumber, formatReadableDate } from '../../utils/formatters';
+import { computeDeclaredItemsSummary } from '../../utils/validation';
 import { useLanguage } from '../../hooks/useLanguage';
 import StatusBadge from '../common/StatusBadge';
+import { PhoneDeviceIcon, BackpackIcon, LuggageIcon, SuitcaseIcon } from '../common/Icons';
 
 export default function BookingReview({
   selectedDate,
@@ -10,6 +12,9 @@ export default function BookingReview({
   familyName,
   leadPhone,
   members,
+  storagePolicy,
+  storageTermsAccepted = true,
+  onToggleStorageTerms,
   onEditDateSlot,
   onEditVisitors
 }) {
@@ -17,6 +22,27 @@ export default function BookingReview({
   const brCopy = copy.booking?.review || {};
 
   if (!selectedDate || !selectedSlot) return null;
+
+  const itemTotals = computeDeclaredItemsSummary(members);
+  const totalDeclaredCount =
+    itemTotals.phoneCount +
+    itemTotals.backpackCount +
+    itemTotals.otherLuggageCount +
+    itemTotals.suitcaseCount;
+
+  const policy = storagePolicy || {
+    gracePeriodMinutes: 15,
+    intervalMinutes: 15,
+    ratesPaise: { phone: 500, backpack: 1000, luggage: 1000, suitcase: 1500 },
+    maxChargeCapPaise: 50000
+  };
+  const rates = policy.ratesPaise || { phone: 500, backpack: 1000, luggage: 1000, suitcase: 1500 };
+  const potentialPerIntervalInr =
+    (itemTotals.phoneCount * (rates.phone ?? 500) +
+      itemTotals.backpackCount * (rates.backpack ?? 1000) +
+      itemTotals.otherLuggageCount * (rates.luggage ?? 1000) +
+      itemTotals.suitcaseCount * (rates.suitcase ?? 1500)) /
+    100;
 
   const crowdLevel = dayInfo?.level || selectedSlot?.busynessColor || 'green';
   const crowdLabelMap = {
@@ -129,6 +155,54 @@ export default function BookingReview({
             </li>
           ))}
         </ol>
+      </div>
+
+      <div
+        style={{
+          background: '#ffffff',
+          borderRadius: 'var(--radius-sm)',
+          border: '1px solid var(--border)',
+          padding: '12px',
+          marginBottom: '14px'
+        }}
+      >
+        <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', flexWrap: 'wrap', gap: '8px', marginBottom: '8px' }}>
+          <strong style={{ fontSize: '0.86rem', color: 'var(--navy-900)' }}>
+            {brCopy.belongingsHeading || 'Estimated Cloakroom Item Declaration'}
+          </strong>
+          <StatusBadge tone="yellow" label="Estimate Only" />
+        </div>
+
+        <div className="review-items-strip">
+          <span className="review-item-pill"><PhoneDeviceIcon size={14} /><span>Phones: <strong>{itemTotals.phoneCount}</strong> (INR {(rates.phone ?? 500) / 100}/{policy.intervalMinutes}m after grace)</span></span>
+          <span className="review-item-pill"><BackpackIcon size={14} /><span>Backpacks: <strong>{itemTotals.backpackCount}</strong> (INR {(rates.backpack ?? 1000) / 100}/{policy.intervalMinutes}m)</span></span>
+          <span className="review-item-pill"><LuggageIcon size={14} /><span>Other Luggage: <strong>{itemTotals.otherLuggageCount}</strong> (INR {(rates.luggage ?? 1000) / 100}/{policy.intervalMinutes}m)</span></span>
+          <span className="review-item-pill"><SuitcaseIcon size={14} /><span>Large Suitcases: <strong>{itemTotals.suitcaseCount}</strong> (INR {(rates.suitcase ?? 1500) / 100}/{policy.intervalMinutes}m)</span></span>
+        </div>
+
+        <p style={{ margin: '8px 0 6px', fontSize: '0.82rem', color: 'var(--ink-soft)' }}>
+          <strong>{brCopy.freeGraceLabel || 'Free Storage Window:'}</strong> Free until slot end ({selectedSlot.label}) + <strong>{policy.gracePeriodMinutes} mins</strong> free grace period.
+          {totalDeclaredCount > 0
+            ? ` Estimated overdue rate if held past grace: ~INR ${potentialPerIntervalInr.toFixed(0)} per ${policy.intervalMinutes}-min interval (cap INR ${((policy.maxChargeCapPaise ?? 50000) / 100).toFixed(0)}).`
+            : ' No items declared for storage (cloakroom deposit optional).'}
+        </p>
+        <p style={{ margin: '0 0 8px', fontSize: '0.79rem', color: 'var(--amber)' }}>
+          {brCopy.estimateDisclaimer || 'Declaration is an estimate only. Actual deposited items & locker assignments must be verified physically by cloakroom staff.'}
+        </p>
+
+        {onToggleStorageTerms && (
+          <label style={{ display: 'flex', alignItems: 'flex-start', gap: '8px', fontSize: '0.82rem', cursor: 'pointer', margin: 0 }}>
+            <input
+              type="checkbox"
+              checked={Boolean(storageTermsAccepted)}
+              onChange={e => onToggleStorageTerms(e.target.checked)}
+              style={{ width: 'auto', marginTop: '3px' }}
+            />
+            <span>
+              {brCopy.termsAckLabel || 'I acknowledge that declared items are an estimate only and overstay fees (after free slot + grace period) apply based on staff-verified belongings.'}
+            </span>
+          </label>
+        )}
       </div>
 
       <div
